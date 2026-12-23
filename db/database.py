@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -58,12 +59,44 @@ class Database:
                     self.conn.execute(
                         f"ALTER TABLE agent_calls ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
                     )
+            call_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(agent_calls)")}
+            for column in ("provider", "model"):
+                if column not in call_columns:
+                    self.conn.execute(f"ALTER TABLE agent_calls ADD COLUMN {column} TEXT")
 
     def close(self) -> None:
         with self._lock:
             if self._conn is not None:
                 self._conn.close()
                 self._conn = None
+
+    def backup_to(self, path: str | Path) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        with self._lock:
+            dest = sqlite3.connect(str(tmp))
+            try:
+                self.conn.backup(dest)
+            finally:
+                dest.close()
+        tmp.replace(target)
+
+    def restore_from(self, path: str | Path) -> bool:
+        source = Path(path)
+        if not source.exists():
+            return False
+        with self._lock:
+            src = sqlite3.connect(str(source))
+            try:
+                if self._conn is None:
+                    self._connect()
+                src.backup(self.conn)
+            finally:
+                src.close()
+            self._tx_depth = 0
+            self.initialize()
+        return True
 
     def reset(self) -> None:
         with self._lock:

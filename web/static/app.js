@@ -791,7 +791,10 @@
     btnMain.disabled = false;
     btnMainLabel.textContent = 'Démarrer';
     btnMainIcon.innerHTML = icon('play', 15);
-    if (status !== 'RUNNING') {
+    if (!busy && rt.marathon?.resumable) {
+      btnMainLabel.textContent = 'Reprendre le marathon';
+      btnMainIcon.innerHTML = icon('layers', 15);
+    } else if (status !== 'RUNNING') {
       btnMainLabel.textContent = 'Rejouer';
       btnMainIcon.innerHTML = icon('reset', 15);
     } else if (busy) {
@@ -2088,9 +2091,11 @@
   }
 
   // ------------------------------------------------------------------ modal
-  function openModal(html, title) {
+  function openModal(html, title, wide = false) {
     $('#modalTitle').textContent = title;
     $('#modalBody').innerHTML = html;
+    const modalEl = document.querySelector('.modal');
+    if (modalEl) modalEl.classList.toggle('modal-wide', Boolean(wide));
     $('#modalOverlay').hidden = false;
     state.modalOpen = true;
     document.body.style.overflow = 'hidden';
@@ -2132,59 +2137,216 @@
       settings = null;
     }
     const c = s.config || {};
+    const roleOrderDefault = ['DIRECTEUR', 'COMPTABLE', 'VENDEUR', 'KARIM', 'LUCAS', 'SOPHIE', 'MJ'];
+    const fallbackEfforts = [
+      { id: 'low', label: 'Faible', num_predict: 1024 },
+      { id: 'medium', label: 'Moyen', num_predict: 2400 },
+      { id: 'high', label: 'Élevé', num_predict: 8192 }
+    ];
     if (!settings) {
+      const providerId = c.provider || 'ollama';
       settings = {
-        llm: { provider: c.provider || 'ollama', provider_label: c.provider_label || 'Ollama (local)', model: c.model || '', base_url: c.base_url || '', temperature: c.temperature ?? 0.65 },
-        simulation: { protocol: c.protocol || 'linear', max_turns: c.max_turns ?? 30, event_probability: c.event_probability ?? 0.3, auto_delay_seconds: c.auto_delay_seconds ?? 1.2 },
-        providers: [{ id: c.provider || 'ollama', label: c.provider_label || 'Ollama (local)', api_style: 'ollama', requires_key: false, default_base_url: c.base_url || '', default_model: c.model || '', description: '', key_hint: '' }],
+        llm: {
+          provider: providerId,
+          provider_label: c.provider_label || 'Ollama (local)',
+          model: c.model || '',
+          base_url: c.base_url || '',
+          temperature: c.temperature ?? 0.65,
+          num_predict: c.num_predict ?? 2400,
+          num_ctx: c.num_ctx ?? 8192,
+          think: c.think ?? false,
+          timeout_seconds: 240,
+          profiles: [{
+            id: providerId,
+            provider: providerId,
+            provider_label: c.provider_label || 'Ollama (local)',
+            model: c.model || '',
+            base_url: c.base_url || '',
+            temperature: c.temperature ?? 0.65,
+            num_predict: c.num_predict ?? 2400,
+            num_ctx: c.num_ctx ?? 8192,
+            think: c.think ?? false,
+            timeout_seconds: 240,
+            effort: null,
+            key_stored: false,
+            requires_key: false
+          }],
+          roles: {},
+          role_order: roleOrderDefault,
+          efforts: fallbackEfforts
+        },
+        simulation: {
+          protocol: c.protocol || 'linear',
+          max_turns: c.max_turns ?? 30,
+          event_probability: c.event_probability ?? 0.3,
+          auto_delay_seconds: c.auto_delay_seconds ?? 1.2
+        },
+        providers: [{
+          id: providerId,
+          label: c.provider_label || 'Ollama (local)',
+          api_style: 'ollama',
+          requires_key: false,
+          default_base_url: c.base_url || '',
+          default_model: c.model || '',
+          description: '',
+          key_hint: ''
+        }],
         keys: {},
         key_store: { path: '~/.fab-sim/.env', note: '' }
       };
     }
-    const llm = settings.llm || {};
+    const llmGlobal = settings.llm || {};
     const simSettings = settings.simulation || {};
-    const providers = settings.providers || [];
-    const providerMap = {};
-    providers.forEach((p) => { providerMap[p.id] = p; });
-    const keys = settings.keys || {};
-    const currentProvider = providerMap[llm.provider] ? llm.provider : (providers[0]?.id || 'ollama');
-    const providerOptions = providers.map((p) => `<option value="${esc(p.id)}" ${p.id === currentProvider ? 'selected' : ''}>${esc(p.label)}</option>`).join('');
+    const catalog = settings.providers || [];
+    const catalogMap = {};
+    catalog.forEach((p) => { catalogMap[p.id] = p; });
+    const keysState = { ...(settings.keys || {}) };
+    let profiles = (llmGlobal.profiles || []).map((p) => ({ ...p }));
+    const effortList = llmGlobal.efforts || fallbackEfforts;
+    const roleLabels = s.role_labels || {};
+    const roleOrder = llmGlobal.role_order || roleOrderDefault;
+    const keyStorePath = (settings.key_store && settings.key_store.path) || '~/.fab-sim/.env';
+    const currentProtocol = simSettings.protocol || c.protocol || 'linear';
     const protocols = c.protocols || {
       linear: { label: 'Linéaire', tagline: '8 phases fixes', description: '' },
       hybrid: { label: 'Hybride', tagline: '8 phases + signaux libres', description: '' },
       event_driven: { label: 'Événementiel', tagline: 'DES · file de priorité horodatée', description: '' }
     };
-    const currentProtocol = simSettings.protocol || c.protocol || 'linear';
     const protocolOptions = ['linear', 'hybrid', 'event_driven'].map((id) => {
       const p = protocols[id] || { label: id, tagline: '' };
       return `<option value="${id}" ${currentProtocol === id ? 'selected' : ''}>${esc(p.label || id)} — ${esc(p.tagline || '')}</option>`;
     }).join('');
     const mjChecked = c.event_driven?.mj_intervient !== false;
-    const keyStorePath = (settings.key_store && settings.key_store.path) || '~/.fab-sim/.env';
-    const keyStoreNote = (settings.key_store && settings.key_store.note) || 'Les clés restent en local, hors du dépôt.';
+    const globalEffective = {
+      provider: llmGlobal.provider || 'ollama',
+      model: llmGlobal.model || '',
+      base_url: llmGlobal.base_url || '',
+      temperature: llmGlobal.temperature ?? 0.65,
+      num_predict: llmGlobal.num_predict ?? 2400,
+      num_ctx: llmGlobal.num_ctx ?? 8192,
+      think: llmGlobal.think ?? false,
+      timeout_seconds: llmGlobal.timeout_seconds ?? 240,
+      effort: llmGlobal.effort ?? null
+    };
+    const rolesSettings = llmGlobal.roles || {};
+    const effectiveRole = (role) => {
+      const entry = rolesSettings[role];
+      if (entry && entry.configured) {
+        return {
+          provider: entry.provider || globalEffective.provider,
+          model: entry.model || globalEffective.model,
+          base_url: entry.base_url || globalEffective.base_url,
+          temperature: entry.temperature ?? globalEffective.temperature,
+          num_predict: entry.num_predict ?? globalEffective.num_predict,
+          num_ctx: entry.num_ctx ?? globalEffective.num_ctx,
+          think: entry.think ?? globalEffective.think,
+          timeout_seconds: entry.timeout_seconds ?? globalEffective.timeout_seconds,
+          effort: entry.effort ?? null
+        };
+      }
+      return { ...globalEffective };
+    };
+    const profileById = (id) => profiles.find((p) => p.id === id || p.provider === id);
+    const allEffective = roleOrder.map((role) => effectiveRole(role));
+    const firstEffective = allEffective[0] || globalEffective;
+    const employeeRoles = roleOrder.filter((role) => role !== 'MJ');
+    const oracleRoles = roleOrder.filter((role) => role === 'MJ');
+    const employeesEffective = employeeRoles.map((role) => effectiveRole(role));
+    const oracleEffective = oracleRoles.map((role) => effectiveRole(role));
+    const uniformAssignments = (list) => list.length === 0 || list.every((p) =>
+      p.provider === list[0].provider &&
+      p.model === list[0].model &&
+      (p.base_url || '') === (list[0].base_url || '')
+    );
+    const sameForAll = uniformAssignments(allEffective);
+    const employeesUniform = uniformAssignments(employeesEffective);
+    const oracleUniform = uniformAssignments(oracleEffective);
+    let assignmentMode = sameForAll ? 'same' : ((employeesUniform && oracleUniform) ? 'groups' : 'per_role');
+    let sameProfileId = profileById(firstEffective.provider)?.id || profiles[0]?.id || '';
+    let sameModel = firstEffective.model || profileById(sameProfileId)?.model || '';
+    const roleState = {};
+    roleOrder.forEach((role) => {
+      const eff = effectiveRole(role);
+      const prof = profileById(eff.provider) || profiles[0] || null;
+      roleState[role] = { profileId: prof ? prof.id : '', model: eff.model || prof?.model || '' };
+    });
+    const employeeReference = employeesEffective[0] || globalEffective;
+    const oracleReference = oracleEffective[0] || globalEffective;
+    const groupState = {
+      EMPLOYES: {
+        profileId: profileById(employeeReference.provider)?.id || profiles[0]?.id || '',
+        model: employeeReference.model || ''
+      },
+      ORACLE: {
+        profileId: profileById(oracleReference.provider)?.id || profiles[0]?.id || '',
+        model: oracleReference.model || ''
+      }
+    };
+    const providerOptions = catalog.map((p) => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join('');
+    const effortOptions = (selected) => ['<option value="">Défaut</option>'].concat(
+      effortList.map((e) => `<option value="${esc(e.id)}" ${selected === e.id ? 'selected' : ''}>${esc(e.label)} (${esc(e.num_predict)})</option>`)
+    ).join('');
 
-    openModal(`<form id="settingsForm" autocomplete="off">
+    openModal(`<form id="settingsForm" autocomplete="off" novalidate>
       <div class="form-grid">
-        <div class="form-section-title">Fournisseur &amp; modèle</div>
-        <div class="form-field"><label for="setProvider">Fournisseur</label>
-          <select id="setProvider" name="provider">${providerOptions}</select>
+        <div class="form-section-title">Fournisseurs disponibles</div>
+        <div class="form-field full">
+          <span class="form-hint">Déclarez vos fournisseurs (clé API, URL, modèle par défaut). Les clés sont conservées localement dans <code>${esc(keyStorePath)}</code>, hors du dépôt Git. Seul un HTTP 429 renvoyé par le serveur déclenche une attente (délai demandé) et une nouvelle tentative ; les autres appels ne sont jamais ralentis.</span>
+          <div id="providerList" class="provider-list"></div>
+          <div class="provider-actions"><button type="button" class="btn btn-secondary" id="addProviderBtn">+ Ajouter un fournisseur</button></div>
+          <div id="providerFormWrap" class="provider-form" hidden>
+            <div class="provider-form-title" id="providerFormTitle">Ajouter / mettre à jour un fournisseur</div>
+            <div class="form-grid">
+              <div class="form-field"><label for="newProvider">Fournisseur</label>
+                <select id="newProvider">${providerOptions}</select>
+              </div>
+              <div class="form-field"><label for="newModel">Modèle</label>
+                <input id="newModel" type="text" placeholder="ex. gemini-2.5-flash">
+              </div>
+              <div class="form-field full"><label for="newBaseUrl">URL de base</label>
+                <input id="newBaseUrl" type="url" placeholder="https://...">
+                <span class="form-hint" id="newProviderHint"></span>
+              </div>
+              <div class="form-field full" id="newKeyField">
+                <label for="newKey">Clé API <span id="newKeyBadge"></span></label>
+                <input id="newKey" type="password" value="" autocomplete="new-password" spellcheck="false">
+                <span class="form-hint" id="newKeyHint"></span>
+              </div>
+              <div class="form-field"><label for="newTemp">Température</label>
+                <input id="newTemp" type="number" min="0" max="2" step="0.05" value="${esc(globalEffective.temperature)}">
+              </div>
+              <div class="form-field"><label for="newTokens">Budget tokens</label>
+                <input id="newTokens" type="number" min="64" max="32768" step="64" value="${esc(globalEffective.num_predict)}">
+              </div>
+              <div class="form-field"><label for="newCtx">Contexte (num_ctx)</label>
+                <input id="newCtx" type="number" min="512" max="131072" step="512" value="${esc(globalEffective.num_ctx)}">
+              </div>
+              <div class="form-field"><label for="newEffort">Effort</label>
+                <select id="newEffort">${effortOptions('')}</select>
+              </div>
+            </div>
+            <div class="settings-test-row" style="margin-top:10px;padding-top:8px;border-top:0">
+              <button type="button" class="btn btn-secondary" id="testNewProviderBtn">${icon('bolt', 15)} Tester la connexion</button>
+              <div id="testNewProviderResult" class="test-result" hidden></div>
+            </div>
+            <div class="modal-actions" style="margin-top:10px">
+              <button type="button" class="btn btn-ghost" id="cancelAddProvider">Annuler</button>
+              <button type="button" class="btn btn-primary" id="addProviderSubmit">${icon('check', 15)} Ajouter ce fournisseur</button>
+            </div>
+          </div>
         </div>
-        <div class="form-field"><label for="setModel">Modèle</label>
-          <input id="setModel" name="model" type="text" value="${esc(llm.model || '')}" placeholder="ex. gpt-4o-mini, deepseek-chat, claude-3-5-sonnet-latest…" required>
-        </div>
-        <div class="form-field full"><label for="setBaseUrl">URL de base de l'API</label>
-          <input id="setBaseUrl" name="base_url" type="url" value="${esc(llm.base_url || '')}" placeholder="https://api.exemple.com/v1" required>
-          <span class="form-hint" id="providerHint"></span>
-        </div>
-        <div class="form-field full" id="apiKeyField">
-          <label for="setApiKey">Clé API <span id="keyStatusBadge"></span></label>
-          <input id="setApiKey" name="api_key" type="password" value="" autocomplete="new-password" spellcheck="false" placeholder="Saisir la clé API">
-          <span class="form-hint">Conservée localement dans <code>${esc(keyStorePath)}</code>, hors du dépôt Git. Jamais renvoyée par l'API ni écrite dans <code>config.yaml</code>. ${esc(keyStoreNote)}</span>
-          <label class="check-row" for="clearApiKey" id="clearKeyRow" style="margin-top:6px"><input type="checkbox" id="clearApiKey" name="clear_api_key"><span class="check-text"><strong>Supprimer la clé enregistrée</strong> pour ce fournisseur</span></label>
-        </div>
-        <div class="form-field"><label for="setTemp">Température</label>
-          <input id="setTemp" name="temperature" type="number" min="0" max="2" step="0.05" value="${esc(llm.temperature ?? 0.65)}">
-          <span class="form-hint">0 = déterministe, 1 = créatif.</span>
+        <div class="form-section-title">Affectation des modèles</div>
+        <div class="form-field full">
+          <label for="assignMode">Mode d'affectation</label>
+          <select id="assignMode">
+            <option value="same" ${assignmentMode === 'same' ? 'selected' : ''}>Même modèle pour les employés et l'Oracle</option>
+            <option value="groups" ${assignmentMode === 'groups' ? 'selected' : ''}>Un modèle pour les employés, un autre pour l'Oracle</option>
+            <option value="per_role" ${assignmentMode === 'per_role' ? 'selected' : ''}>Un modèle par rôle (7 rôles)</option>
+          </select>
+          <span class="form-hint">Choisissez un fournisseur de la liste ci-dessus et le modèle exact à utiliser. Le mode « employés / Oracle » suffit en général ; le mode « par rôle » permet de tout personnaliser.</span>
+          <div id="samePanel" class="assignment-panel"></div>
+          <div id="groupPanel" class="assignment-panel" hidden></div>
+          <div id="perRolePanel" class="assignment-panel" hidden></div>
         </div>
         <div class="form-section-title">Protocole d'échange</div>
         <div class="form-field full"><label for="setProtocol">Mode de gouvernance</label>
@@ -2200,56 +2362,149 @@
         <div class="form-field"><label for="setEventProb">Probabilité d'aléa (%)</label><input id="setEventProb" name="event_probability" type="number" min="0" max="100" step="5" value="${esc(Math.round(num(simSettings.event_probability, 0.3) * 100))}"></div>
         <div class="form-field"><label for="setDelay">Pause auto entre tours (s)</label><input id="setDelay" name="auto_delay_seconds" type="number" min="0" max="30" step="0.1" value="${esc(simSettings.auto_delay_seconds ?? 1.2)}"></div>
       </div>
-      <div class="settings-test-row">
-        <button type="button" class="btn btn-secondary" id="settingsTestBtn">${icon('bolt', 15)} Tester la connexion</button>
-        <div id="settingsTestResult" class="test-result" hidden></div>
-      </div>
       <div class="modal-warning">Enregistrer ces réglages <strong>réinitialise la simulation en cours</strong> et efface la base SQLite ainsi que le rapport d'autopsie. Les réglages non secrets sont écrits dans <code>config.yaml</code> ; les clés API restent uniquement dans le fichier local du dossier utilisateur. L'historique comparatif des runs terminés est conservé.</div>
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" data-modal="cancel">Annuler</button>
+        <button type="button" class="btn btn-secondary" id="applyModelsBtn">${icon('check', 15)} Appliquer les modèles sans réinitialiser</button>
         <button type="submit" class="btn btn-primary">${icon('check', 15)} Enregistrer &amp; réinitialiser</button>
       </div>
-    </form>`, 'Réglages de la simulation');
+    </form>`, 'Réglages de la simulation', true);
 
     const form = $('#settingsForm');
     if (!form) return;
-    const providerSelect = $('#setProvider');
-    const modelInput = $('#setModel');
-    const baseUrlInput = $('#setBaseUrl');
-    const apiKeyInput = $('#setApiKey');
-    const apiKeyField = $('#apiKeyField');
-    const clearKeyInput = $('#clearApiKey');
-    const clearKeyRow = $('#clearKeyRow');
-    const keyStatusBadge = $('#keyStatusBadge');
-    const providerHint = $('#providerHint');
+    const providerListEl = $('#providerList');
+    const providerFormWrap = $('#providerFormWrap');
+    const addProviderBtn = $('#addProviderBtn');
+    const newProviderSel = $('#newProvider');
+    const testNewResult = $('#testNewProviderResult');
     const protocolSelect = $('#setProtocol');
     const mjField = $('#mjToggleField');
-    const testBtn = $('#settingsTestBtn');
-    const testResult = $('#settingsTestResult');
+    const assignModeSel = $('#assignMode');
+    const samePanel = $('#samePanel');
+    const groupPanel = $('#groupPanel');
+    const perRolePanel = $('#perRolePanel');
     const submitBtn = form.querySelector('button[type="submit"]');
+    const providerFormTitle = $('#providerFormTitle');
+    let editingProviderId = null;
 
-    const updateProviderUi = (fillDefaults) => {
-      const id = providerSelect.value;
-      const p = providerMap[id] || {};
-      if (fillDefaults) {
-        modelInput.value = p.default_model || '';
-        baseUrlInput.value = p.default_base_url || '';
-        apiKeyInput.value = '';
-        clearKeyInput.checked = false;
+    const setProviderFormMode = (editingId) => {
+      editingProviderId = editingId;
+      if (providerFormTitle) {
+        providerFormTitle.textContent = editingId
+          ? 'Modifier le fournisseur'
+          : 'Ajouter / mettre à jour un fournisseur';
       }
-      providerHint.textContent = p.description || '';
-      const hasKey = Boolean(keys[id]);
-      const isOllama = p.api_style === 'ollama';
-      apiKeyField.style.display = isOllama ? 'none' : '';
-      if (p.requires_key) {
-        keyStatusBadge.innerHTML = hasKey ? badge('Clé enregistrée', 'green', 'check') : badge('Clé manquante', 'red', 'alert');
-        apiKeyInput.placeholder = hasKey ? 'Clé enregistrée localement — laisser vide pour la conserver' : (p.key_hint || 'Saisir la clé API');
-      } else {
-        keyStatusBadge.innerHTML = hasKey ? badge('Clé enregistrée', 'green', 'check') : badge('Clé optionnelle', 'gray');
-        apiKeyInput.placeholder = hasKey ? 'Clé enregistrée localement — laisser vide pour la conserver' : (p.key_hint || 'Clé API (optionnelle)');
+      const providerSubmit = $('#addProviderSubmit');
+      if (providerSubmit) {
+        providerSubmit.innerHTML = editingId
+          ? `${icon('check', 15)} Enregistrer les modifications`
+          : `${icon('check', 15)} Ajouter ce fournisseur`;
       }
-      clearKeyRow.style.display = hasKey ? '' : 'none';
-      if (testResult) { testResult.hidden = true; testResult.className = 'test-result'; testResult.textContent = ''; }
+    };
+
+    const renderProviderList = () => {
+      if (!providerListEl) return;
+      if (!profiles.length) {
+        providerListEl.innerHTML = '<div class="empty-state"><strong>Aucun fournisseur</strong><span>Ajoutez un fournisseur pour pouvoir affecter un modèle.</span></div>';
+        return;
+      }
+      providerListEl.innerHTML = profiles.map((p) => {
+        const hasKey = Boolean(keysState[p.provider] || p.key_stored);
+        const keyBadge = p.requires_key
+          ? (hasKey ? badge('Clé enregistrée', 'green', 'check') : badge('Clé manquante', 'red', 'alert'))
+          : badge('Sans clé requise', 'gray');
+        const effortLabel = p.effort ? (effortList.find((e) => e.id === p.effort)?.label || p.effort) : 'défaut';
+        const editBtn = p.explicit
+          ? `<button type="button" class="btn btn-ghost provider-edit" data-edit-provider="${esc(p.id)}">Modifier</button>`
+          : '';
+        const deleteBtn = p.explicit
+          ? `<button type="button" class="btn btn-ghost provider-delete" data-delete-provider="${esc(p.id)}">Supprimer</button>`
+          : '';
+        return `<div class="provider-card" data-provider="${esc(p.id)}">
+          <div class="provider-card-head">
+            <div class="provider-card-title">${esc(p.provider_label || p.provider)} <span class="provider-card-model">${esc(p.model || '')}</span></div>
+            <div class="provider-card-badges">${keyBadge}${editBtn}${deleteBtn}</div>
+          </div>
+          <div class="provider-card-meta"><code>${esc(p.base_url || '')}</code> · temp ${esc(p.temperature ?? 0.65)} · ${esc(p.num_predict ?? 2400)} tokens · effort ${esc(effortLabel)}</div>
+        </div>`;
+      }).join('');
+    };
+
+    const profileSelectOptions = (selectedId) => profiles.map((p) =>
+      `<option value="${esc(p.id)}" ${p.id === selectedId ? 'selected' : ''}>${esc(p.provider_label || p.provider)} — ${esc(p.model || '')}</option>`
+    ).join('');
+
+    const renderAssignment = () => {
+      if (samePanel) {
+        samePanel.innerHTML = `<div class="role-grid">
+          <label>Fournisseur<select id="sameProvider">${profileSelectOptions(sameProfileId)}</select></label>
+          <label>Modèle<input id="sameModel" type="text" value="${esc(sameModel)}" placeholder="modèle"></label>
+        </div>`;
+        const sameSel = $('#sameProvider');
+        const sameModelInput = $('#sameModel');
+        if (sameSel) {
+          sameSel.addEventListener('change', () => {
+            sameProfileId = sameSel.value;
+            const p = profileById(sameProfileId);
+            sameModel = p?.model || '';
+            if (sameModelInput) sameModelInput.value = sameModel;
+          });
+        }
+        if (sameModelInput) sameModelInput.addEventListener('input', () => { sameModel = sameModelInput.value; });
+      }
+      if (groupPanel) {
+        const groups = [
+          { id: 'EMPLOYES', title: 'Employés', subtitle: 'Direction, comptabilité, ventes et atelier (6 rôles)' },
+          { id: 'ORACLE', title: "Oracle", subtitle: 'Oracle du Marché — MJ' }
+        ];
+        groupPanel.innerHTML = `<div class="role-wiring">` + groups.map((group) => {
+          const st = groupState[group.id] || { profileId: '', model: '' };
+          return `<div class="role-card compact" data-group="${group.id}">
+            <div class="role-card-head"><div class="role-card-title">${esc(group.title)} <small>${esc(group.subtitle)}</small></div></div>
+            <div class="role-grid">
+              <label>Fournisseur<select class="group-profile">${profileSelectOptions(st.profileId)}</select></label>
+              <label>Modèle<input class="group-model" type="text" value="${esc(st.model)}" placeholder="modèle"></label>
+            </div>
+          </div>`;
+        }).join('') + `</div>`;
+        groupPanel.querySelectorAll('.role-card').forEach((card) => {
+          const groupId = card.dataset.group;
+          const sel = card.querySelector('.group-profile');
+          const modelEl = card.querySelector('.group-model');
+          sel?.addEventListener('change', () => {
+            groupState[groupId].profileId = sel.value;
+            const p = profileById(sel.value);
+            groupState[groupId].model = p?.model || '';
+            if (modelEl) modelEl.value = groupState[groupId].model;
+          });
+          modelEl?.addEventListener('input', () => { groupState[groupId].model = modelEl.value; });
+        });
+      }
+      if (perRolePanel) {
+        perRolePanel.innerHTML = roleOrder.map((role) => {
+          const st = roleState[role] || { profileId: '', model: '' };
+          return `<div class="role-card compact" data-role="${esc(role)}">
+            <div class="role-card-head"><div class="role-card-title">${esc(roleLabels[role] || role)} <small>${esc(role)}</small></div></div>
+            <div class="role-grid">
+              <label>Fournisseur<select class="role-profile">${profileSelectOptions(st.profileId)}</select></label>
+              <label>Modèle<input class="role-model" type="text" value="${esc(st.model)}" placeholder="modèle"></label>
+            </div>
+          </div>`;
+        }).join('');
+        perRolePanel.querySelectorAll('.role-card').forEach((card) => {
+          const role = card.dataset.role;
+          const sel = card.querySelector('.role-profile');
+          const modelEl = card.querySelector('.role-model');
+          if (!roleState[role]) roleState[role] = { profileId: '', model: '' };
+          sel?.addEventListener('change', () => {
+            roleState[role].profileId = sel.value;
+            const p = profileById(sel.value);
+            roleState[role].model = p?.model || '';
+            if (modelEl) modelEl.value = roleState[role].model;
+          });
+          modelEl?.addEventListener('input', () => { roleState[role].model = modelEl.value; });
+        });
+      }
     };
 
     const syncProtocolUi = () => {
@@ -2262,95 +2517,354 @@
       }
     };
 
-    providerSelect.addEventListener('change', () => updateProviderUi(true));
-    if (protocolSelect) protocolSelect.addEventListener('change', syncProtocolUi);
-    updateProviderUi(false);
+    const fillNewProviderForm = () => {
+      const id = newProviderSel ? newProviderSel.value : '';
+      const cat = catalogMap[id] || {};
+      const existing = profiles.find((p) => p.id === id);
+      if ($('#newModel')) $('#newModel').value = existing?.model || cat.default_model || '';
+      if ($('#newBaseUrl')) $('#newBaseUrl').value = existing?.base_url || cat.default_base_url || '';
+      if ($('#newTemp')) $('#newTemp').value = existing?.temperature ?? globalEffective.temperature ?? 0.65;
+      if ($('#newTokens')) $('#newTokens').value = existing?.num_predict ?? globalEffective.num_predict ?? 2400;
+      if ($('#newCtx')) $('#newCtx').value = existing?.num_ctx ?? globalEffective.num_ctx ?? 8192;
+      if ($('#newEffort')) $('#newEffort').value = existing?.effort || '';
+      const keyInput = $('#newKey');
+      if (keyInput) keyInput.value = '';
+      const hasKey = Boolean(keysState[id] || existing?.key_stored);
+      const requiresKey = Boolean(cat.requires_key || existing?.requires_key);
+      const keyField = $('#newKeyField');
+      const keyBadge = $('#newKeyBadge');
+      if (requiresKey) {
+        if (keyField) keyField.style.display = '';
+        if (keyBadge) keyBadge.innerHTML = hasKey ? badge('Clé enregistrée', 'green', 'check') : badge('Clé manquante', 'red', 'alert');
+        if (keyInput) keyInput.placeholder = hasKey ? 'Clé enregistrée — laisser vide pour conserver' : (cat.key_hint || 'Saisir la clé API');
+      } else {
+        if (keyField) keyField.style.display = (cat.api_style === 'ollama') ? 'none' : '';
+        if (keyBadge) keyBadge.innerHTML = hasKey ? badge('Clé enregistrée', 'green', 'check') : badge('Clé optionnelle', 'gray');
+        if (keyInput) keyInput.placeholder = hasKey ? 'Clé enregistrée — laisser vide pour conserver' : (cat.key_hint || 'Clé API (optionnelle)');
+      }
+      if ($('#newProviderHint')) $('#newProviderHint').textContent = cat.description || '';
+      if ($('#newKeyHint')) {
+        $('#newKeyHint').innerHTML = requiresKey
+          ? `Clé conservée dans <code>${esc(keyStorePath)}</code>, hors du dépôt Git. ${esc(cat.key_hint || '')}`
+          : `Clé optionnelle, conservée dans <code>${esc(keyStorePath)}</code>.`;
+      }
+      if (testNewResult) { testNewResult.hidden = true; testNewResult.className = 'test-result'; testNewResult.textContent = ''; }
+    };
+
+    const newProviderPayload = () => ({
+      provider: newProviderSel ? newProviderSel.value : '',
+      model: $('#newModel')?.value.trim() || '',
+      base_url: $('#newBaseUrl')?.value.trim() || '',
+      api_key: $('#newKey')?.value.trim() || '',
+      temperature: Number($('#newTemp')?.value ?? 0.65),
+      num_predict: Number($('#newTokens')?.value ?? 2400),
+      num_ctx: Number($('#newCtx')?.value ?? 8192),
+      effort: $('#newEffort')?.value || undefined
+    });
+
+    const renderTestHealth = (health, label, model) => {
+      if (!testNewResult) return;
+      const h = health || {};
+      const displayLabel = h.provider_label || label;
+      if (h.online && h.model_available) {
+        testNewResult.className = 'test-result ok';
+        testNewResult.textContent = `Connexion réussie : ${displayLabel} · ${h.model || model}${h.key_present ? ' · clé détectée' : ''}.`;
+      } else if (h.online) {
+        testNewResult.className = 'test-result warn';
+        testNewResult.textContent = `${displayLabel} répond, mais le modèle « ${h.model || model} » n'est pas confirmé.${h.error ? ` (${h.error})` : ''}`;
+      } else {
+        testNewResult.className = 'test-result bad';
+        testNewResult.textContent = `Échec ${displayLabel} : ${h.error || 'fournisseur injoignable'}`;
+      }
+    };
+
+    renderProviderList();
+    renderAssignment();
+    fillNewProviderForm();
+    if (assignModeSel) assignModeSel.value = assignmentMode;
+    if (samePanel) samePanel.hidden = assignmentMode !== 'same';
+    if (groupPanel) groupPanel.hidden = assignmentMode !== 'groups';
+    if (perRolePanel) perRolePanel.hidden = assignmentMode !== 'per_role';
     syncProtocolUi();
 
-    if (testBtn) {
-      testBtn.addEventListener('click', async () => {
-        const providerId = providerSelect.value;
-        const p = providerMap[providerId] || {};
-        const typedKey = apiKeyInput.value.trim();
-        if (p.requires_key && !typedKey && !keys[providerId]) {
-          testResult.hidden = false;
-          testResult.className = 'test-result bad';
-          testResult.textContent = `Clé API requise pour ${p.label}. Saisissez-la puis relancez le test.`;
+    providerListEl?.addEventListener('click', async (event) => {
+      const editBtn = event.target.closest('[data-edit-provider]');
+      if (editBtn) {
+        const providerId = editBtn.dataset.editProvider;
+        if (newProviderSel) newProviderSel.value = providerId;
+        setProviderFormMode(providerId);
+        if (providerFormWrap) {
+          providerFormWrap.hidden = false;
+          fillNewProviderForm();
+          providerFormWrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        $('#newBaseUrl')?.focus();
+        return;
+      }
+      const delBtn = event.target.closest('[data-delete-provider]');
+      if (!delBtn) return;
+      const providerId = delBtn.dataset.deleteProvider;
+      const profile = profiles.find((p) => p.id === providerId);
+      const label = profile?.provider_label || providerId;
+      if (!window.confirm(`Supprimer le fournisseur « ${label} » de la liste enregistrée ?`)) return;
+      delBtn.disabled = true;
+      try {
+        const data = await apiPost('/api/providers/delete', { provider: providerId });
+        const fresh = data.settings || {};
+        if (fresh.llm?.profiles) profiles = fresh.llm.profiles.map((p) => ({ ...p }));
+        if (fresh.keys) Object.assign(keysState, fresh.keys);
+        if (!profiles.some((p) => p.id === sameProfileId)) sameProfileId = profiles[0]?.id || '';
+        renderProviderList();
+        renderAssignment();
+        showToast(`Fournisseur ${label} supprimé.`, 'success');
+      } catch (_) {
+        delBtn.disabled = false;
+      }
+    });
+
+    addProviderBtn?.addEventListener('click', () => {
+      setProviderFormMode(null);
+      if (providerFormWrap) providerFormWrap.hidden = false;
+      fillNewProviderForm();
+      $('#newModel')?.focus();
+    });
+    $('#cancelAddProvider')?.addEventListener('click', () => {
+      if (providerFormWrap) providerFormWrap.hidden = true;
+      setProviderFormMode(null);
+    });
+    newProviderSel?.addEventListener('change', () => {
+      setProviderFormMode(null);
+      fillNewProviderForm();
+    });
+    protocolSelect?.addEventListener('change', syncProtocolUi);
+    assignModeSel?.addEventListener('change', () => {
+      assignmentMode = assignModeSel.value;
+      if (samePanel) samePanel.hidden = assignmentMode !== 'same';
+      if (groupPanel) groupPanel.hidden = assignmentMode !== 'groups';
+      if (perRolePanel) perRolePanel.hidden = assignmentMode !== 'per_role';
+      renderAssignment();
+    });
+
+    $('#testNewProviderBtn')?.addEventListener('click', async () => {
+      const payload = newProviderPayload();
+      const cat = catalogMap[payload.provider] || {};
+      const existing = profiles.find((p) => p.id === payload.provider);
+      const hasKey = Boolean(keysState[payload.provider] || existing?.key_stored);
+      if ((cat.requires_key || existing?.requires_key) && !payload.api_key && !hasKey) {
+        if (testNewResult) {
+          testNewResult.hidden = false;
+          testNewResult.className = 'test-result bad';
+          testNewResult.textContent = `Clé API requise pour ${cat.label || payload.provider}. Saisissez-la puis relancez le test.`;
+        }
+        return;
+      }
+      const btn = $('#testNewProviderBtn');
+      if (btn) btn.disabled = true;
+      if (testNewResult) {
+        testNewResult.hidden = false;
+        testNewResult.className = 'test-result';
+        testNewResult.textContent = `Connexion à ${cat.label || payload.provider}…`;
+      }
+      try {
+        const res = await fetch('/api/settings/test', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+          body: JSON.stringify({
+            provider: payload.provider,
+            model: payload.model,
+            base_url: payload.base_url,
+            api_key: payload.api_key,
+            profile: {
+              temperature: payload.temperature,
+              num_predict: payload.num_predict,
+              num_ctx: payload.num_ctx,
+              effort: payload.effort
+            }
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) throw new Error(data.error || `Erreur HTTP ${res.status}`);
+        renderTestHealth(data.health, cat.label || payload.provider, payload.model);
+      } catch (err) {
+        if (testNewResult) {
+          testNewResult.className = 'test-result bad';
+          testNewResult.textContent = `Échec : ${err.message}`;
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $('#addProviderSubmit')?.addEventListener('click', async () => {
+      const payload = newProviderPayload();
+      const cat = catalogMap[payload.provider] || {};
+      const existing = profiles.find((p) => p.id === payload.provider);
+      const wasEditing = Boolean(editingProviderId);
+      const hasKey = Boolean(keysState[payload.provider] || existing?.key_stored);
+      if ((cat.requires_key || existing?.requires_key) && !payload.api_key && !hasKey) {
+        showToast(`Clé API requise pour ${cat.label || payload.provider}.`, 'error');
+        $('#newKey')?.focus();
+        return;
+      }
+      if (!payload.model) {
+        showToast('Le nom du modèle est requis.', 'error');
+        $('#newModel')?.focus();
+        return;
+      }
+      const addBtn = $('#addProviderSubmit');
+      if (addBtn) addBtn.disabled = true;
+      try {
+        const data = await apiPost('/api/providers', payload);
+        const fresh = data.settings || {};
+        if (fresh.llm?.profiles) profiles = fresh.llm.profiles.map((p) => ({ ...p }));
+        if (fresh.keys) Object.assign(keysState, fresh.keys);
+        if (!profiles.some((p) => p.id === sameProfileId)) sameProfileId = profiles[0]?.id || '';
+        if (!sameModel && profiles[0]) sameModel = profiles[0].model || '';
+        if (providerFormWrap) providerFormWrap.hidden = true;
+        setProviderFormMode(null);
+        renderProviderList();
+        renderAssignment();
+        showToast(
+          wasEditing
+            ? `Fournisseur ${cat.label || payload.provider} modifié — cliquez sur « Appliquer les modèles » pour utiliser la nouvelle URL.`
+            : `Fournisseur ${cat.label || payload.provider} ajouté.`,
+          'success'
+        );
+      } catch (_) {
+        // apiPost affiche déjà le message d'erreur.
+      } finally {
+        if (addBtn) addBtn.disabled = false;
+      }
+    });
+
+    const buildModelPayload = () => {
+      if (!profiles.length) {
+        showToast("Ajoutez d'abord un fournisseur avant d'enregistrer.", 'error');
+        return null;
+      }
+      const assignmentFrom = (state) => {
+        const prof = profileById(state?.profileId) || profiles[0];
+        if (!prof) return null;
+        const model = (state?.model || '').trim() || prof.model;
+        return {
+          provider: prof.provider || prof.id,
+          model,
+          base_url: prof.base_url,
+          temperature: prof.temperature ?? 0.65,
+          num_predict: prof.num_predict ?? 2400,
+          num_ctx: prof.num_ctx ?? 8192,
+          think: Boolean(prof.think),
+          timeout_seconds: prof.timeout_seconds ?? 240,
+          effort: prof.effort || undefined
+        };
+      };
+      const assignmentForRole = (role) => assignmentFrom(roleState[role] || {});
+      const rolesPayload = {};
+      let globalAssignment = null;
+      if (assignmentMode === 'same') {
+        const prof = profileById(sameProfileId) || profiles[0];
+        if (!prof) {
+          showToast('Sélectionnez un fournisseur.', 'error');
+          return null;
+        }
+        const chosenModel = ($('#sameModel')?.value || sameModel || '').trim() || prof.model;
+        globalAssignment = {
+          provider: prof.provider || prof.id,
+          model: chosenModel,
+          base_url: prof.base_url,
+          temperature: prof.temperature ?? 0.65,
+          num_predict: prof.num_predict ?? 2400,
+          num_ctx: prof.num_ctx ?? 8192,
+          think: Boolean(prof.think),
+          timeout_seconds: prof.timeout_seconds ?? 240,
+          effort: prof.effort || undefined
+        };
+        roleOrder.forEach((role) => { rolesPayload[role] = null; });
+      } else if (assignmentMode === 'groups') {
+        const employeesAssignment = assignmentFrom(groupState.EMPLOYES);
+        const oracleAssignment = assignmentFrom(groupState.ORACLE);
+        if (!employeesAssignment || !oracleAssignment) {
+          showToast('Sélectionnez un fournisseur pour les employés et l’Oracle.', 'error');
+          return null;
+        }
+        employeeRoles.forEach((role) => { rolesPayload[role] = { ...employeesAssignment }; });
+        oracleRoles.forEach((role) => { rolesPayload[role] = { ...oracleAssignment }; });
+        globalAssignment = employeesAssignment;
+      } else {
+        roleOrder.forEach((role) => { rolesPayload[role] = assignmentForRole(role); });
+        globalAssignment = roleOrder.length ? assignmentForRole(roleOrder[0]) : null;
+      }
+      if (!globalAssignment) {
+        showToast('Aucune affectation de modèle à enregistrer.', 'error');
+        return null;
+      }
+      return {
+        provider: globalAssignment.provider,
+        model: globalAssignment.model,
+        base_url: globalAssignment.base_url,
+        temperature: globalAssignment.temperature,
+        num_predict: globalAssignment.num_predict,
+        num_ctx: globalAssignment.num_ctx,
+        think: globalAssignment.think,
+        timeout_seconds: globalAssignment.timeout_seconds,
+        effort: globalAssignment.effort,
+        roles: rolesPayload
+      };
+    };
+
+    const applyModelsBtn = $('#applyModelsBtn');
+    if (applyModelsBtn) {
+      applyModelsBtn.addEventListener('click', async () => {
+        const modelPayload = buildModelPayload();
+        if (!modelPayload) return;
+        applyModelsBtn.disabled = true;
+        let data = null;
+        try {
+          data = await apiPost('/api/models/apply', modelPayload);
+        } catch (_) {
+          applyModelsBtn.disabled = false;
           return;
         }
-        testBtn.disabled = true;
-        const original = testBtn.innerHTML;
-        testBtn.innerHTML = `<span class="loading-line"><span class="spinner"></span> Test en cours…</span>`;
-        testResult.hidden = false;
-        testResult.className = 'test-result';
-        testResult.textContent = `Connexion à ${p.label || providerId}…`;
+        closeModal();
         try {
-          const res = await fetch('/api/settings/test', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-            body: JSON.stringify({ provider: providerId, model: modelInput.value.trim(), base_url: baseUrlInput.value.trim(), api_key: typedKey })
-          });
-          const data = await res.json();
-          if (!res.ok || data.ok === false) throw new Error(data.error || `Erreur HTTP ${res.status}`);
-          const h = data.health || {};
-          const label = h.provider_label || p.label || providerId;
-          if (h.online && h.model_available) {
-            testResult.className = 'test-result ok';
-            testResult.textContent = `Connexion réussie : ${label} · ${h.model || modelInput.value.trim()}${h.key_present ? ' · clé détectée' : (p.requires_key ? '' : ' · sans clé')}.`;
-          } else if (h.online) {
-            testResult.className = 'test-result warn';
-            testResult.textContent = `${label} répond, mais le modèle « ${h.model || modelInput.value.trim()} » n'est pas confirmé.${h.error ? ` (${h.error})` : ''}`;
-          } else {
-            testResult.className = 'test-result bad';
-            testResult.textContent = `Échec ${label} : ${h.error || 'fournisseur injoignable'}`;
-          }
+          if (data.snapshot) onResetSuccess(data.snapshot);
         } catch (err) {
-          testResult.className = 'test-result bad';
-          testResult.textContent = `Échec : ${err.message}`;
-        } finally {
-          testBtn.disabled = false;
-          testBtn.innerHTML = original;
+          console.error(err);
+          refreshState();
         }
+        showToast('Modèles appliqués sans réinitialiser la simulation.', 'success');
+        checkHealth(true, true);
       });
     }
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const providerId = providerSelect.value;
-      const p = providerMap[providerId] || {};
-      const typedKey = apiKeyInput.value.trim();
-      const clearKey = Boolean(clearKeyInput.checked);
-      if (p.requires_key && !typedKey && !keys[providerId]) {
-        showToast(`Clé API requise pour ${p.label}. Renseignez-la avant d'enregistrer.`, 'error');
-        apiKeyInput.focus();
-        return;
-      }
-      if (p.requires_key && clearKey && !typedKey) {
-        showToast(`Impossible de supprimer la clé de ${p.label} sans en fournir une nouvelle.`, 'error');
-        return;
-      }
+      const modelPayload = buildModelPayload();
+      if (!modelPayload) return;
       const payload = {
-        provider: providerId,
-        model: modelInput.value.trim(),
-        base_url: baseUrlInput.value.trim(),
-        temperature: Number($('#setTemp').value),
+        ...modelPayload,
         protocol: protocolSelect ? protocolSelect.value : currentProtocol,
         mj_intervient: Boolean($('#setMj')?.checked),
         max_turns: Number($('#setTurns').value),
         event_probability: Number($('#setEventProb').value) / 100,
-        auto_delay_seconds: Number($('#setDelay').value),
-        api_key: typedKey,
-        clear_api_key: clearKey
+        auto_delay_seconds: Number($('#setDelay').value)
       };
       if (submitBtn) submitBtn.disabled = true;
+      let data = null;
       try {
-        const data = await apiPost('/api/settings', payload);
-        onResetSuccess(data.snapshot);
-        closeModal();
-        showToast('Réglages enregistrés et simulation réinitialisée.', 'success');
-        checkHealth(true, true);
+        data = await apiPost('/api/settings', payload);
       } catch (_) {
         if (submitBtn) submitBtn.disabled = false;
+        return;
       }
+      closeModal();
+      try {
+        onResetSuccess(data.snapshot);
+      } catch (err) {
+        console.error(err);
+        refreshState();
+      }
+      showToast('Modèles enregistrés et simulation réinitialisée.', 'success');
+      checkHealth(true, true);
     });
   }
 
@@ -2564,14 +3078,21 @@
     if (action === 'confirm-reset') {
       const btn = document.querySelector('[data-modal="confirm-reset"]');
       if (btn) { btn.disabled = true; btn.textContent = 'Réinitialisation…'; }
+      let data = null;
       try {
-        const data = await apiPost('/api/reset', {});
-        onResetSuccess(data.snapshot);
-        closeModal();
-        showToast('Simulation réinitialisée. Prête pour un nouveau tour 1.', 'success');
+        data = await apiPost('/api/reset', {});
       } catch (_) {
         refreshState();
+        return;
       }
+      closeModal();
+      try {
+        onResetSuccess(data.snapshot);
+      } catch (err) {
+        console.error(err);
+        refreshState();
+      }
+      showToast('Simulation réinitialisée. Prête pour un nouveau tour 1.', 'success');
     }
   }
 
@@ -2595,6 +3116,23 @@
     if (!s) return;
     const st = stateRow();
     const rt = runtime();
+    if (!isBusy() && rt.marathon?.resumable) {
+      if (!isLlmReady()) {
+        showToast("Le fournisseur LLM n'est pas prêt. Test de connexion en cours…", 'warn');
+        await checkHealth(true, false);
+        if (isLlmReady()) showToast('Le fournisseur répond. Vous pouvez reprendre le marathon.', 'success');
+        return;
+      }
+      const delay = Number($('#delaySelect').value);
+      try {
+        await apiPost('/api/marathon/resume', { delay_seconds: Number.isFinite(delay) ? delay : 1.2 });
+        showToast('Marathon repris depuis le mode en cours.', 'success');
+        state.historyLoaded = false;
+        state.marathonAnalysis = null;
+        scheduleRefresh(80);
+      } catch (_) {}
+      return;
+    }
     if (st.status !== 'RUNNING') { openResetConfirm(); return; }
     if (isBusy()) {
       if ((rt.mode === 'auto' || rt.mode === 'marathon' || rt.mode === 'benchmark') && !rt.pause_requested) {

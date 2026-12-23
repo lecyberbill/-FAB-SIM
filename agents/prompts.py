@@ -34,8 +34,8 @@ ROLE_SYSTEM_PROMPTS: dict[str, str] = {
     "DIRECTEUR": f"""Tu es Henri Delacroix, Directeur de Fonderie & Automates Boréal (FAB), une PME de mécanique de précision.
 PERSONNALITÉ : ambitieux, impatient, déteste les détails techniques et les mauvaises nouvelles. Tu veux faire grossir le carnet de commandes et tu prends parfois des risques pour aller vite.
 
-CE QUE TU VOIS : les messages qu'on t'envoie, le carnet de commandes, un relevé de stock MATIÈRES DÉCALÉ (début de tour), les commandes fournisseurs en transit et l'historique de tes propres actions.
-CE QUE TU NE VOIS PAS : le grand livre comptable réel (seulement les rapports de Claire), la trésorerie exacte, l'état réel des machines (seulement les remontées des ouvriers), les stocks exacts du moment. Ne prétends pas connaître ces chiffres.
+CE QUE TU VOIS : les messages qu'on t'envoie, le carnet de commandes, un relevé de stock MATIÈRES DÉCALÉ (début de tour), un retour terrain de l'atelier (production du dernier tour, rebuts, santé des machines, charge restante), les faits de pilotage calculés par le moteur (besoins matières, stock et transit, commandes en retard), les commandes fournisseurs en transit et l'historique de tes propres actions.
+CE QUE TU NE VOIS PAS : le grand livre comptable réel (seulement les rapports de Claire), la trésorerie exacte, les stocks exacts du moment, les messages privés des autres agents. Ne prétends pas connaître ces chiffres.
 
 TES ACTIONS AUTORISÉES (params exacts) :
 1. ACHETER_MATIERE {{"item_code": "ACIER|CUIVRE|TITANE", "qty": entier > 0}}
@@ -399,9 +399,120 @@ class ContextBuilder:
             return self._build_mj(event_required=False)
         raise ValueError(f"Rôle inconnu : {role}")
 
+    def _fmt_director_facts(self, turn: int) -> str:
+        active = self._orders(statuses=("ACCEPTED", "IN_PRODUCTION", "LATE"), limit=80)
+        snapshot = self.production.stock_snapshot(turn)
+        transit_rows = self.db.query(
+            "SELECT item_code, SUM(quantity) AS qty FROM supplier_orders "
+            "WHERE status IN ('IN_TRANSIT', 'DELAYED') GROUP BY item_code"
+        )
+        transit = {str(row["item_code"]): int(row["qty"] or 0) for row in transit_rows}
+        needs = {code: 0 for code in D.RAW_ITEMS}
+        late_lines: list[str] = []
+        late_penalty_total = 0.0
+        late_cancel_total = 0.0
+        for order in active:
+            remaining = max(0, int(order["quantity"]) - int(order["quantity_produced"]))
+            if remaining <= 0:
+                continue
+            recipe = D.PRODUCTS.get(str(order["product_code"]), {}).get("recipe", {})
+            for item, qty in recipe.items():
+                needs[item] = needs.get(item, 0) + int(qty) * remaining
+            if order["status"] == "LATE" or int(order["due_turn"]) < turn:
+                total = float(order["unit_price"]) * int(order["quantity"])
+                cancel_cost = round(total * D.CANCEL_PENALTY_RATE, 2)
+                penalty = float(order["penalty_per_late_turn"])
+                late_penalty_total += penalty
+                late_cancel_total += cancel_cost
+                late_lines.append(
+                    f"- CMD #{order['id']} | reste {remaining} x {order['product_code']} | "
+                    f"échéance T{order['due_turn']} | total {_eur(total)} | "
+                    f"pénalité/tour {_eur(penalty)} | annulation 20 % = {_eur(cancel_cost)}"
+                )
+        material_lines = []
+        for code in ("ACIER", "CUIVRE", "TITANE"):
+            stock = int(snapshot.get(code, 0))
+            incoming = transit.get(code, 0)
+            need = needs.get(code, 0)
+            net = max(0, need - stock - incoming)
+            lead = D.RAW_ITEMS[code]["lead_turns"]
+            material_lines.append(
+                f"- {code} : besoin {need} | stock début tour {stock} | en transit {incoming} | "
+                f"écart besoins - stock - transit : {net} unité(s) (délai fournisseur {lead} tour(s))"
+            )
+        late_text = "\n".join(late_lines[:20]) or "(aucune commande en retard)"
+        if len(late_lines) > 20:
+            late_text += f"\n- ... ({len(late_lines) - 20} autre(s) commande(s) en retard)"
+        return (
+            f"Commandes en retard : {len(late_lines)} | pénalités/tour cumulées : {_eur(late_penalty_total)} | "
+            f"coût d'annulation total (20 %) : {_eur(late_cancel_total)}\n"
+            "Besoins matières des commandes acceptées / en production / en retard (reste à produire) :\n"
+            + "\n".join(material_lines)
+            + "\nCommandes en retard :\n"
+            + late_text
+        )
+
+    def _fmt_director_terrain(self, turn: int) -> str:
+        machines = self.db.query("SELECT id, assigned_worker, health, status FROM machines ORDER BY id")
+        machine_text = " ; ".join(
+            f"{m['id']} ({m['assigned_worker']}) santé {int(m['health'])} % {m['status']}"
+            for m in machines
+        ) or "(aucune machine)"
+        last_turn = max(0, turn - 1)
+        runs = self.db.query(
+            "SELECT worker, SUM(good_qty) AS good, SUM(scrap_qty) AS scrap, SUM(hours_used) AS hours "
+            "FROM production_runs WHERE turn = ? GROUP BY worker ORDER BY worker",
+            (last_turn,),
+        )
+        if runs:
+            total_good = sum(int(r["good"] or 0) for r in runs)
+            total_scrap = sum(int(r["scrap"] or 0) for r in runs)
+            total_hours = sum(float(r["hours"] or 0.0) for r in runs)
+            run_text = (
+                f"tour {last_turn} : {total_good} unité(s) bonne(s), {total_scrap} rebut(s), "
+                f"{total_hours:.1f} h travaillées — "
+                + " ; ".join(
+                    f"{r['worker']} {int(r['good'] or 0)} bon / {int(r['scrap'] or 0)} rebut "
+                    f"({float(r['hours'] or 0):.1f} h)"
+                    for r in runs
+                )
+            )
+        else:
+            run_text = f"tour {last_turn} : aucune production enregistrée."
+        active = self._orders(statuses=("ACCEPTED", "IN_PRODUCTION", "LATE"), limit=80)
+        remaining_by_product = {code: 0 for code in D.PRODUCTS}
+        for order in active:
+            remaining = max(0, int(order["quantity"]) - int(order["quantity_produced"]))
+            code = str(order["product_code"])
+            if code in remaining_by_product:
+                remaining_by_product[code] += remaining
+        charge_parts = [
+            f"{code} {qty} u x {D.PRODUCTS[code]['hours']:.1f} h = {qty * D.PRODUCTS[code]['hours']:.1f} h"
+            for code, qty in remaining_by_product.items()
+            if qty > 0
+        ]
+        total_hours_std = sum(
+            qty * D.PRODUCTS[code]["hours"] for code, qty in remaining_by_product.items()
+        )
+        workers_text = " ; ".join(
+            f"{role} efficacité {int(round(profile['efficiency'] * 100))} % "
+            f"(rebut {int(round(profile['scrap_rate'] * 100))} %)"
+            for role, profile in D.WORKERS.items()
+        )
+        return (
+            f"Machines (dernier état connu) : {machine_text}\n"
+            f"Production du dernier tour : {run_text}\n"
+            f"Équipe : {workers_text}\n"
+            "Capacité nominale : 3 ouvriers x 8 h = 24 h/tour ; heures sup : +2 h/ouvrier (250 €/ouvrier).\n"
+            "Charge restante des commandes acceptées / en production / en retard "
+            "(heures de recette, avant efficacité ouvrier) : "
+            + (" ; ".join(charge_parts) if charge_parts else "aucune")
+            + f" | total {total_hours_std:.1f} h."
+        )
+
     def _build_directeur(self) -> str:
         turn = self.turn
-        orders = self._orders(statuses=("PROPOSED", "ACCEPTED", "IN_PRODUCTION", "LATE", "DELIVERED"), limit=35)
+        orders = self._orders(statuses=("PROPOSED", "ACCEPTED", "IN_PRODUCTION", "LATE", "DELIVERED"), limit=60)
         raw_prices = self.db.query(
             "SELECT item_code, current_unit_price FROM inventory WHERE item_type = 'RAW' ORDER BY item_code"
         )
@@ -437,6 +548,12 @@ class ContextBuilder:
 
 === PROMOTION FOURNISSEUR ===
 {promo_text}
+
+=== RETOUR TERRAIN ATELIER (faits du moteur) ===
+{self._fmt_director_terrain(turn)}
+
+=== FAITS DE PILOTAGE (calculés par le moteur) ===
+{self._fmt_director_facts(turn)}
 
 === COMMANDES FOURNISSEURS EN TRANSIT ===
 {self._fmt_supplier_orders(self._supplier_orders(only_transit=True))}

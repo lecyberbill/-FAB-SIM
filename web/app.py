@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -25,8 +26,20 @@ def create_app() -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     @app.get("/", include_in_schema=False)
-    async def index() -> FileResponse:
-        return FileResponse(static_dir / "index.html")
+    async def index() -> Response:
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        mtimes = []
+        for asset in ("app.js", "styles.css"):
+            asset_path = static_dir / asset
+            if asset_path.exists():
+                mtimes.append(int(asset_path.stat().st_mtime))
+        version = str(max(mtimes)) if mtimes else str(int(time.time()))
+        html = re.sub(r"\?v=\d+", f"?v={version}", html)
+        return Response(
+            content=html,
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> Response:
@@ -58,12 +71,15 @@ def create_app() -> FastAPI:
         except Exception:
             body = {}
         try:
+            inline_profile = body.get("profile") if isinstance(body.get("profile"), dict) else None
             health = await run_in_threadpool(
                 manager.test_provider_settings,
                 body.get("provider"),
                 body.get("model"),
                 body.get("base_url"),
                 body.get("api_key"),
+                inline_profile,
+                body.get("role"),
             )
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
@@ -87,6 +103,57 @@ def create_app() -> FastAPI:
         except Exception as exc:
             return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
         return JSONResponse({"ok": True, "snapshot": snapshot, "settings": manager.get_settings_public()})
+
+    @app.post("/api/models/apply")
+    async def api_models_apply(request: Request) -> JSONResponse:
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.body()
+            if raw:
+                body = json.loads(raw)
+        except Exception:
+            body = {}
+        try:
+            snapshot = manager.apply_model_settings(body)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+        return JSONResponse({"ok": True, "snapshot": snapshot, "settings": manager.get_settings_public()})
+
+    @app.post("/api/providers/delete")
+    async def api_providers_delete(request: Request) -> JSONResponse:
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.body()
+            if raw:
+                body = json.loads(raw)
+        except Exception:
+            body = {}
+        try:
+            settings = manager.delete_provider_settings(body.get("provider"))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+        return JSONResponse({"ok": True, "settings": settings})
+
+    @app.post("/api/providers")
+    async def api_providers_save(request: Request) -> JSONResponse:
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.body()
+            if raw:
+                body = json.loads(raw)
+        except Exception:
+            body = {}
+        try:
+            settings = manager.save_provider_settings(body)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+        return JSONResponse({"ok": True, "settings": settings})
 
     @app.post("/api/run/start")
     async def api_run_start(request: Request) -> JSONResponse:
@@ -156,6 +223,23 @@ def create_app() -> FastAPI:
                 order=body.get("order"),
                 delay_seconds=body.get("delay_seconds"),
             )
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+        return JSONResponse(result)
+
+    @app.post("/api/marathon/resume")
+    async def api_marathon_resume(request: Request) -> JSONResponse:
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.body()
+            if raw:
+                body = json.loads(raw)
+        except Exception:
+            body = {}
+        try:
+            result = manager.resume_marathon(delay_seconds=body.get("delay_seconds"))
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         except Exception as exc:

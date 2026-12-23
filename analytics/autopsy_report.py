@@ -40,6 +40,15 @@ def generate_autopsy_report(
     lines.append(f"- **Généré le :** {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}")
     lines.append(f"- **Modèle :** `{llm_cfg.get('model', 'inconnu')}` via `{llm_cfg.get('base_url', 'inconnu')}`")
     lines.append(f"- **Température :** {llm_cfg.get('temperature', 'n/a')}")
+    roles_cfg = llm_cfg.get("roles") if isinstance(llm_cfg.get("roles"), dict) else {}
+    if roles_cfg:
+        roles_summary = "; ".join(
+            f"{role}: {profile.get('provider', '?')}/{profile.get('model', '?')}"
+            for role, profile in roles_cfg.items()
+            if isinstance(profile, dict)
+        )
+        if roles_summary:
+            lines.append(f"- **Câblage par rôle :** {roles_summary}")
     lines.append(f"- **Tours maximum configurés :** {sim_cfg.get('max_turns', 'n/a')}")
     lines.append(f"- **Probabilité d'aléa :** {float(sim_cfg.get('event_probability', 0)) * 100:.0f} %")
     protocol_id = str(sim_cfg.get("protocol", "linear") or "linear")

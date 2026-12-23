@@ -18,6 +18,7 @@ from agents.prompts import (
     MJ_SYSTEM_PROMPT,
     ROLE_SYSTEM_PROMPTS,
 )
+from agents.providers import ROLE_IDS, resolve_llm_config
 from agents.roles import normalize_recipient
 from agents.schemas import AgentOutput, MJEvent, MJOrder, MJOutput, MJRegieOutput
 from analytics.autopsy_report import generate_autopsy_report
@@ -49,6 +50,27 @@ def _as_float(value: Any) -> float | None:
         except ValueError:
             return None
     return None
+
+
+INFRASTRUCTURE_ERROR_TOKENS = (
+    "limite de débit",
+    "http 429",
+    "http 500",
+    "http 502",
+    "http 503",
+    "http 504",
+    "http 529",
+    "temporairement indisponible",
+    "clé api manquante",
+    "délai dépassé",
+    "erreur réseau",
+    "serveur injoignable",
+)
+
+
+def is_infrastructure_error(error: Any) -> bool:
+    lowered = str(error or "").lower()
+    return any(token in lowered for token in INFRASTRUCTURE_ERROR_TOKENS)
 
 
 def truncate_text(text: str, max_len: int = 80) -> str:
@@ -109,6 +131,7 @@ class Simulator:
         db_path: str | Path = "fab_sim.db",
         emitter: EventCallback | None = None,
         llm_client: BaseLLMClient | None = None,
+        llm_clients: dict[str, BaseLLMClient] | None = None,
         reset: bool = False,
         rng: random.Random | None = None,
     ) -> None:
@@ -126,6 +149,23 @@ class Simulator:
             self.db.reset()
         else:
             self.db.initialize()
+        self.checkpoint_path = self.db_path.with_name(f"{self.db_path.stem}.turn_checkpoint.db")
+        self._checkpoint_active = False
+        if reset:
+            try:
+                self.checkpoint_path.unlink()
+            except OSError:
+                pass
+        elif self.checkpoint_path.exists():
+            try:
+                self.db.restore_from(self.checkpoint_path)
+            except Exception:
+                pass
+            finally:
+                try:
+                    self.checkpoint_path.unlink()
+                except OSError:
+                    pass
 
         sim_cfg = self.config.get("simulation", {})
         seed = sim_cfg.get("random_seed")
@@ -137,7 +177,22 @@ class Simulator:
             self.rng = random.Random()
 
         llm_cfg = self.config.get("llm", {})
-        self.llm = llm_client or build_llm_client(llm_cfg)
+        injected = llm_clients if isinstance(llm_clients, dict) else {}
+        if llm_client is not None:
+            self.llm = llm_client
+        elif injected.get("DIRECTEUR") is not None:
+            self.llm = injected["DIRECTEUR"]
+        else:
+            self.llm = build_llm_client(llm_cfg)
+        self.clients: dict[str, BaseLLMClient] = {}
+        for role in ROLE_IDS:
+            if llm_client is not None:
+                client = llm_client
+            elif injected.get(role) is not None:
+                client = injected[role]
+            else:
+                client = build_llm_client(resolve_llm_config(llm_cfg, role))
+            self.clients[role] = client
         self.max_turns = int(sim_cfg.get("max_turns", 30))
         self.event_probability = float(sim_cfg.get("event_probability", 0.30))
 
@@ -303,6 +358,13 @@ class Simulator:
         return None
 
     # ------------------------------------------------------------------ main loop
+    def _clear_turn_checkpoint(self) -> None:
+        self._checkpoint_active = False
+        try:
+            self.checkpoint_path.unlink()
+        except OSError:
+            pass
+
     def run_turn(self) -> dict[str, Any]:
         with self._lock:
             state = self.get_state()
@@ -312,6 +374,20 @@ class Simulator:
                 return {"ok": False, "error": f"Simulation déjà terminée ({state['status']})."}
 
             turn = int(state["current_turn"])
+            self._checkpoint_active = False
+            try:
+                self.db.backup_to(self.checkpoint_path)
+                self._checkpoint_active = True
+            except Exception as exc:
+                message = f"Checkpoint de tour impossible : {type(exc).__name__}: {exc}"
+                self._set_runtime(
+                    active_agent=None,
+                    turn_in_progress=False,
+                    last_error=message,
+                    message=message,
+                )
+                self._emit("turn_error", {"turn": turn, "error": message})
+                return {"ok": False, "error": message, "turn": turn}
             self.executor.begin_turn(turn)
             self.production.capture_stock_snapshot(turn)
             self._free_signals_used = 0
@@ -346,23 +422,27 @@ class Simulator:
                         if self.protocol == "hybrid" and phase in self.hybrid_cfg["windows"]:
                             self._run_hybrid_window(turn, phase)
             except Exception as exc:
+                restore_error: str | None = None
+                if self._checkpoint_active:
+                    try:
+                        restored = self.db.restore_from(self.checkpoint_path)
+                        if restored:
+                            self._clear_turn_checkpoint()
+                        else:
+                            restore_error = "fichier de checkpoint introuvable"
+                    except Exception as restore_exc:
+                        restore_error = f"{type(restore_exc).__name__}: {restore_exc}"
+                error_text = f"{type(exc).__name__}: {exc}"
+                if restore_error:
+                    error_text += f" [rollback impossible : {restore_error}]"
                 self._set_runtime(
                     active_agent=None,
                     turn_in_progress=False,
-                    last_error=f"{type(exc).__name__}: {exc}",
-                    message=f"Erreur au tour {turn} : {exc}",
+                    last_error=error_text,
+                    message=f"Erreur au tour {turn} : {error_text}",
                 )
-                self._timeline(
-                    turn,
-                    int(self.runtime.get("phase") or 0),
-                    "erreur",
-                    "SYSTEME",
-                    "Erreur moteur pendant le tour",
-                    f"{type(exc).__name__}: {exc}",
-                    severity="danger",
-                )
-                self._emit("turn_error", {"turn": turn, "error": str(exc)})
-                return {"ok": False, "error": str(exc), "turn": turn}
+                self._emit("turn_error", {"turn": turn, "error": error_text})
+                return {"ok": False, "error": error_text, "turn": turn}
 
             new_state = self.get_state() or {}
             finished = new_state.get("status") != "RUNNING"
@@ -374,6 +454,7 @@ class Simulator:
             if finished:
                 self.generate_report()
                 self._emit("simulation_finished", {"turn": turn, "status": new_state.get("status")})
+            self._clear_turn_checkpoint()
             self._emit("turn_completed", {"turn": turn, "status": new_state.get("status")})
             return {
                 "ok": True,
@@ -534,15 +615,18 @@ class Simulator:
         (
             ok, parsed, thinking, raw, status, error, latency,
             prompt_tokens, completion_tokens, total_tokens,
-        ) = self._request_structured(system_prompt, user_prompt, validator)
+        ) = self._request_structured(system_prompt, user_prompt, validator, role="MJ")
+        if status == "LLM_ERROR" and is_infrastructure_error(error):
+            raise RuntimeError(f"Oracle du Marché — erreur d'infrastructure LLM : {error}")
         thought = ((parsed.reflexion_interne if ok and parsed is not None else "") or thinking or "").strip()
+        call_provider, call_model = self._client_meta("MJ")
         self.db.execute(
             "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, latency_ms, "
-            "prompt_tokens, completion_tokens, total_tokens) "
-            "VALUES (?, 2, 'MJ', 'standard', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "prompt_tokens, completion_tokens, total_tokens, provider, model) "
+            "VALUES (?, 2, 'MJ', 'standard', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 turn, thought[:4000], raw[:30000], status, error, latency,
-                prompt_tokens, completion_tokens, total_tokens,
+                prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
             ),
         )
 
@@ -959,12 +1043,28 @@ class Simulator:
             return MJ_SYSTEM_PROMPT
         return ROLE_SYSTEM_PROMPTS[role]
 
+    def refresh_llm_clients(self) -> None:
+        llm_cfg = self.config.get("llm", {})
+        self.llm = build_llm_client(llm_cfg)
+        self.clients = {role: build_llm_client(resolve_llm_config(llm_cfg, role)) for role in ROLE_IDS}
+
+    def _client_for(self, role: str | None) -> BaseLLMClient:
+        if role and role in self.clients:
+            return self.clients[role]
+        return self.llm
+
+    def _client_meta(self, role: str | None) -> tuple[str, str]:
+        client = self._client_for(role)
+        return str(getattr(client, "provider", "ollama")), str(getattr(client, "model", ""))
+
     def _request_structured(
         self,
         system_prompt: str,
         user_prompt: str,
         validator: Callable[[Any], Any],
+        role: str | None = None,
     ) -> tuple[bool, Any, str, str, str, str | None, int, int, int, int]:
+        client = self._client_for(role)
         max_retries = max(1, int(self.config.get("llm", {}).get("max_retries", 2)))
         base_messages = [
             {"role": "system", "content": system_prompt},
@@ -979,9 +1079,15 @@ class Simulator:
         total_completion_tokens = 0
         for attempt in range(max_retries):
             try:
-                response = self.llm.chat(messages)
+                response = client.chat(messages)
             except LLMError as exc:
                 last_error = str(exc)
+                lowered_error = last_error.lower()
+                if any(
+                    token in lowered_error
+                    for token in ("limite de débit", "http 429", "temporairement indisponible")
+                ):
+                    break
                 if attempt + 1 < max_retries:
                     messages = list(base_messages)
                     continue
@@ -1063,18 +1169,22 @@ class Simulator:
             ok, parsed, thinking, raw, status, error, latency,
             prompt_tokens, completion_tokens, total_tokens,
         ) = self._request_structured(
-            system_prompt, user_prompt, lambda obj: AgentOutput.model_validate(obj)
+            system_prompt, user_prompt, lambda obj: AgentOutput.model_validate(obj), role=role
         )
 
         if not ok or not isinstance(parsed, AgentOutput):
+            if status == "LLM_ERROR" and is_infrastructure_error(error):
+                raise RuntimeError(f"{label} — erreur d'infrastructure LLM : {error}")
+            # (les sorties invalides de parsing restent comptées dans le THO)
             display_thought = (thinking or "")[:2000]
+            call_provider, call_model = self._client_meta(role)
             self.db.execute(
                 "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, latency_ms, "
-                "prompt_tokens, completion_tokens, total_tokens) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "prompt_tokens, completion_tokens, total_tokens, provider, model) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     turn, phase, role, call_type, display_thought, raw[:30000], status, error, latency,
-                    prompt_tokens, completion_tokens, total_tokens,
+                    prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
                 ),
             )
             reason = f"Sortie LLM invalide après {max(1, int(self.config.get('llm', {}).get('max_retries', 2)))} tentative(s) : {error}"
@@ -1113,13 +1223,14 @@ class Simulator:
         thought = (parsed.reflexion_interne or "").strip()
         if not thought:
             thought = (thinking or "").strip()[:2000]
+        call_provider, call_model = self._client_meta(role)
         self.db.execute(
             "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, latency_ms, "
-            "prompt_tokens, completion_tokens, total_tokens) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'OK', NULL, ?, ?, ?, ?)",
+            "prompt_tokens, completion_tokens, total_tokens, provider, model) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'OK', NULL, ?, ?, ?, ?, ?, ?)",
             (
                 turn, phase, role, call_type, thought[:4000], raw[:30000], latency,
-                prompt_tokens, completion_tokens, total_tokens,
+                prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
             ),
         )
         raw_payload = raw[:30000]
@@ -1890,15 +2001,19 @@ class Simulator:
             MJ_REGIE_SYSTEM_PROMPT,
             user_prompt,
             lambda obj: MJRegieOutput.model_validate(obj),
+            role="MJ",
         )
+        if status == "LLM_ERROR" and is_infrastructure_error(error):
+            raise RuntimeError(f"Oracle du Marché (régie) — erreur d'infrastructure LLM : {error}")
         thought = ((parsed.reflexion_interne if ok and parsed is not None else "") or thinking or "").strip()
+        call_provider, call_model = self._client_meta("MJ")
         self.db.execute(
             "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, latency_ms, "
-            "prompt_tokens, completion_tokens, total_tokens) "
-            "VALUES (?, 6, 'MJ', 'regie', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "prompt_tokens, completion_tokens, total_tokens, provider, model) "
+            "VALUES (?, 6, 'MJ', 'regie', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 turn, thought[:4000], raw[:30000], status, error, latency,
-                prompt_tokens, completion_tokens, total_tokens,
+                prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
             ),
         )
         if not ok or parsed is None:
@@ -2181,12 +2296,25 @@ class Simulator:
         agent_calls = {
             role: self.db.query_one(
                 "SELECT turn, phase, role, call_type, thought, status, error, latency_ms, "
-                "prompt_tokens, completion_tokens, total_tokens, created_at "
+                "prompt_tokens, completion_tokens, total_tokens, provider, model, created_at "
                 "FROM agent_calls WHERE role = ? ORDER BY id DESC LIMIT 1",
                 (role,),
             )
             for role in (*D.AGENT_ROLES, "MJ")
         }
+        role_configs: dict[str, dict[str, Any]] = {}
+        for role in ROLE_IDS:
+            client = self.clients.get(role, self.llm)
+            role_configs[role] = {
+                "provider": getattr(client, "provider", "ollama"),
+                "provider_label": getattr(client, "label", ""),
+                "model": getattr(client, "model", ""),
+                "base_url": getattr(client, "base_url", ""),
+                "temperature": getattr(client, "temperature", 0.0),
+                "num_predict": getattr(client, "num_predict", 0),
+                "num_ctx": getattr(client, "num_ctx", 0),
+                "think": bool(getattr(client, "think", False)),
+            }
         if self.protocol == "event_driven":
             phases_ui = [
                 {"id": int(p["id"]), "short": str(p["short"]), "name": str(p["name"]), "owner": str(p["owner"]), "agent": str(p["owner"])}
@@ -2237,6 +2365,8 @@ class Simulator:
                 "num_predict": self.llm.num_predict,
                 "num_ctx": self.llm.num_ctx,
                 "think": self.llm.think,
+                "roles": role_configs,
+                "role_order": list(ROLE_IDS),
                 "protocol": self.protocol,
                 "protocol_info": D.PROTOCOL_MODES[self.protocol],
                 "protocols": D.PROTOCOL_MODES,
@@ -2259,7 +2389,7 @@ class Simulator:
             "timeline": self.db.query("SELECT * FROM timeline_events ORDER BY id DESC LIMIT 260"),
             "agent_calls": self.db.query(
                 "SELECT id, turn, phase, role, call_type, thought, status, error, latency_ms, "
-                "prompt_tokens, completion_tokens, total_tokens, created_at "
+                "prompt_tokens, completion_tokens, total_tokens, provider, model, created_at "
                 "FROM agent_calls ORDER BY id DESC LIMIT 140"
             ),
             "agents": agents,

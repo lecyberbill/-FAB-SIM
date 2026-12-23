@@ -10,14 +10,16 @@ import yaml
 import agents.llm_client as llm_module
 import web.manager as manager_module
 from agents.llm_client import AnthropicClient, GeminiClient, LLMError, OllamaClient, OpenAICompatibleClient, build_llm_client
+from agents.providers import EFFORT_NUM_PREDICT, resolve_llm_config, role_profile
 from agents.secrets_store import delete_api_key, get_api_key, key_status, key_store_info, save_api_key
 from web.manager import SimulationManager
 
 
 class FakeResponse:
-    def __init__(self, data: dict[str, Any], status_code: int = 200) -> None:
+    def __init__(self, data: dict[str, Any], status_code: int = 200, headers: dict[str, str] | None = None) -> None:
         self._data = data
         self.status_code = status_code
+        self.headers = headers or {}
         self.text = json.dumps(data)
 
     def json(self) -> dict[str, Any]:
@@ -222,6 +224,145 @@ def test_gemini_chat_payload_and_usage(monkeypatch) -> None:
     assert call["json"]["systemInstruction"]["parts"][0]["text"] == "sys"
 
 
+def test_rate_limit_retry_and_delay_parsing(monkeypatch) -> None:
+    llm_module.reset_rate_limit_state()
+    calls: list[str] = []
+
+    class RateLimitHttpClient(FakeHttpClient):
+        def post(self, url: str, headers: dict[str, str] | None = None, json: dict[str, Any] | None = None) -> FakeResponse:
+            calls.append(url)
+            if len(calls) == 1:
+                return FakeResponse(
+                    {"error": {"message": "Quota exceeded ... limit: 15"}},
+                    status_code=429,
+                    headers={"retry-after": "2"},
+                )
+            return FakeResponse(
+                {
+                    "model": "test-model",
+                    "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 4},
+                }
+            )
+
+    monkeypatch.setattr(llm_module.httpx, "Client", RateLimitHttpClient)
+    cfg = _cfg("deepseek")
+    cfg["model"] = "rate-limit-test-model"
+    client = build_llm_client(cfg, api_key="sk-test")
+    client._note_rate_limit = lambda response: 0.0
+    response = client.chat([{"role": "user", "content": "hi"}])
+    assert response.content == '{"ok": true}'
+    assert len(calls) == 2
+
+    assert client._parse_retry_delay(FakeResponse({}, 429, {"retry-after": "12"})) == 13.0
+    gemini_429 = FakeResponse(
+        {
+            "error": {
+                "message": "Quota exceeded",
+                "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "7s"}],
+            }
+        },
+        429,
+    )
+    assert client._parse_retry_delay(gemini_429) == 8.0
+
+
+def test_transient_503_is_retried_with_short_backoff(monkeypatch) -> None:
+    llm_module.reset_rate_limit_state()
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm_module.time, "sleep", lambda s: sleeps.append(s))
+    calls: list[str] = []
+
+    class OverloadedHttpClient(FakeHttpClient):
+        def post(self, url: str, headers: dict[str, str] | None = None, json: dict[str, Any] | None = None) -> FakeResponse:
+            calls.append(url)
+            if len(calls) == 1:
+                return FakeResponse({"error": {"code": 503, "status": "UNAVAILABLE", "message": "high demand"}}, status_code=503)
+            return FakeResponse(
+                {
+                    "modelVersion": "test-model",
+                    "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 4},
+                }
+            )
+
+    monkeypatch.setattr(llm_module.httpx, "Client", OverloadedHttpClient)
+    cfg = _cfg("google")
+    cfg["model"] = "transient-503-model"
+    client = build_llm_client(cfg, api_key="gemini-test-key")
+    response = client.chat([{"role": "user", "content": "hi"}])
+    assert response.content == '{"ok": true}'
+    assert len(calls) == 2
+    assert sleeps == [2.0]
+
+
+def test_successful_calls_are_never_throttled(monkeypatch) -> None:
+    llm_module.reset_rate_limit_state()
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm_module.time, "sleep", lambda s: sleeps.append(s))
+    FakeHttpClient.calls = []
+    FakeHttpClient.response = FakeResponse(
+        {
+            "model": "test-model",
+            "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4},
+        }
+    )
+    monkeypatch.setattr(llm_module.httpx, "Client", FakeHttpClient)
+    cfg = _cfg("deepseek")
+    cfg["model"] = "no-throttle-model"
+    client = build_llm_client(cfg, api_key="sk-test")
+    client.chat([{"role": "user", "content": "hi"}])
+    client.chat([{"role": "user", "content": "hi again"}])
+    assert len(FakeHttpClient.calls) == 2
+    assert sleeps == []
+
+
+def test_daily_quota_fails_fast_without_waiting(monkeypatch) -> None:
+    llm_module.reset_rate_limit_state()
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm_module.time, "sleep", lambda s: sleeps.append(s))
+    calls: list[str] = []
+
+    class DailyQuotaHttpClient(FakeHttpClient):
+        def post(self, url: str, headers: dict[str, str] | None = None, json: dict[str, Any] | None = None) -> FakeResponse:
+            calls.append(url)
+            return FakeResponse(
+                {
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded for requests per day limit exceeded.",
+                    }
+                },
+                status_code=429,
+            )
+
+    monkeypatch.setattr(llm_module.httpx, "Client", DailyQuotaHttpClient)
+    cfg = _cfg("google")
+    cfg["model"] = "daily-quota-model"
+    client = build_llm_client(cfg, api_key="gemini-test-key")
+    with pytest.raises(LLMError, match="quota journalier"):
+        client.chat([{"role": "user", "content": "hi"}])
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_rate_limit_exhaustion_raises_clear_error(monkeypatch) -> None:
+    llm_module.reset_rate_limit_state()
+
+    class AlwaysRateLimited(FakeHttpClient):
+        def post(self, url: str, headers: dict[str, str] | None = None, json: dict[str, Any] | None = None) -> FakeResponse:
+            return FakeResponse({"error": {"message": "Quota exceeded ... limit: 15"}}, status_code=429)
+
+    monkeypatch.setattr(llm_module.httpx, "Client", AlwaysRateLimited)
+    cfg = _cfg("deepseek")
+    cfg["model"] = "rate-limit-exhausted-model"
+    client = build_llm_client(cfg, api_key="sk-test")
+    client._note_rate_limit = lambda response: 0.0
+    with pytest.raises(LLMError, match="limite de débit"):
+        client.chat([{"role": "user", "content": "hi"}])
+
+
 def test_manager_settings_saves_key_outside_repo_and_not_in_config(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("FAB_SIM_KEY_STORE_DIR", str(tmp_path / "user-secrets"))
     for name in ("FAB_SIM_API_KEY_OPENAI", "OPENAI_API_KEY"):
@@ -273,3 +414,247 @@ def test_manager_settings_saves_key_outside_repo_and_not_in_config(tmp_path: Pat
     assert "sk-manager-secret-xyz" not in json.dumps(public)
     assert public["keys"]["openai"] is True
     assert public["llm"]["provider"] == "openai"
+
+
+def test_resolve_llm_config_merges_role_profile_and_effort() -> None:
+    llm_cfg = {
+        "provider": "ollama",
+        "model": "base-model",
+        "base_url": "http://127.0.0.1:11434",
+        "temperature": 0.4,
+        "num_predict": 2400,
+        "num_ctx": 8192,
+        "roles": {
+            "MJ": {
+                "provider": "deepseek",
+                "model": "deepseek-chat",
+                "base_url": "https://api.deepseek.com/v1",
+                "temperature": 0.9,
+            },
+            "KARIM": {"effort": "low", "num_ctx": 4096},
+            "LUCAS": {"max_tokens": 1500},
+        },
+    }
+    base = resolve_llm_config(llm_cfg)
+    assert "roles" not in base
+    assert base["model"] == "base-model"
+
+    oracle = resolve_llm_config(llm_cfg, "MJ")
+    assert oracle["provider"] == "deepseek"
+    assert oracle["model"] == "deepseek-chat"
+    assert oracle["temperature"] == 0.9
+    assert oracle["num_predict"] == 2400
+
+    karim = resolve_llm_config(llm_cfg, "KARIM")
+    assert karim["provider"] == "ollama"
+    assert karim["num_ctx"] == 4096
+    assert karim["num_predict"] == EFFORT_NUM_PREDICT["low"]
+
+    lucas = resolve_llm_config(llm_cfg, "LUCAS")
+    assert lucas["num_predict"] == 1500
+
+    assert resolve_llm_config(llm_cfg, "SOPHIE") == base
+    assert role_profile(llm_cfg, "MJ") is not None
+    assert role_profile(llm_cfg, "SOPHIE") is None
+
+
+def _make_test_manager(tmp_path: Path, monkeypatch, llm_extra: dict[str, Any] | None = None) -> tuple[SimulationManager, Path]:
+    monkeypatch.setenv("FAB_SIM_KEY_STORE_DIR", str(tmp_path / "user-secrets"))
+    for name in ("FAB_SIM_API_KEY_OPENAI", "OPENAI_API_KEY", "FAB_SIM_API_KEY_GOOGLE", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for attr, value in {
+        "PROJECT_ROOT": tmp_path,
+        "BENCHMARKS_DIR": tmp_path / "benchmarks",
+        "BENCHMARK_LATEST_PATH": tmp_path / "benchmarks" / "latest.json",
+        "HISTORY_PATH": tmp_path / "protocol_history.json",
+        "MARATHON_ANALYSIS_PATH": tmp_path / "analyse_comparative.md",
+        "MARATHON_SUMMARY_PATH": tmp_path / "marathon_last.json",
+        "MARATHON_REPORTS_DIR": tmp_path / "rapports",
+    }.items():
+        monkeypatch.setattr(manager_module, attr, value)
+    llm = {
+        "provider": "ollama", "model": "mock-local", "base_url": "http://127.0.0.1:11434",
+        "temperature": 0.1, "max_retries": 1, "num_predict": 500, "num_ctx": 2048, "think": False,
+    }
+    llm.update(llm_extra or {})
+    config = {
+        "simulation": {
+            "protocol": "linear", "max_turns": 2, "event_probability": 0.0, "auto_delay_seconds": 0.0,
+            "random_seed": 42,
+            "hybrid": {"windows": [4, 5, 6], "max_signals_per_turn": 3, "max_signals_per_window": 1, "max_signals_per_agent_turn": 1},
+            "event_driven": {"max_activations": 6, "max_calls_per_agent": 1, "mj_intervient": False, "mj_interval": 3, "mj_max_interventions": 0, "des": {"day_start_hour": 8, "day_length_minutes": 600, "initial_spacing_minutes": 10, "direct_message_delay_minutes": 5, "broadcast_message_delay_minutes": 10, "mj_regie_times_minutes": []}},
+            "promo": {"enabled": False, "turns": [], "item_code": "ACIER", "discount_pct": 25, "max_units": 40},
+        },
+        "llm": llm,
+        "web": {"host": "127.0.0.1", "port": 8000},
+        "marathon": {"turns_per_mode": 1, "order": ["linear", "hybrid", "event_driven"], "pause_between_modes_seconds": 0.0},
+        "benchmark": {"turns_per_run": 1, "seeds": [42], "protocols": ["linear", "hybrid", "event_driven"], "balanced_order": True, "mj_intervient": False, "pause_between_runs_seconds": 0.0},
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return SimulationManager(config_path=config_path, db_path=tmp_path / "main.db"), config_path
+
+
+def test_manager_adds_provider_profile_and_keeps_it_without_reset(tmp_path: Path, monkeypatch) -> None:
+    mgr, config_path = _make_test_manager(tmp_path, monkeypatch)
+    sim_before = mgr.sim
+    initial = mgr.get_settings_public()
+    assert [p["provider"] for p in initial["llm"]["profiles"]] == ["ollama"]
+
+    with pytest.raises(ValueError, match="Clé API requise"):
+        mgr.save_provider_settings({
+            "provider": "google", "model": "gemini-2.5-flash",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        })
+
+    settings = mgr.save_provider_settings({
+        "provider": "google", "model": "gemini-2.5-flash",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "api_key": "gemini-secret-xyz", "temperature": 0.3,
+        "num_predict": 4096, "num_ctx": 16384, "effort": "high",
+    })
+    profiles = {p["provider"]: p for p in settings["llm"]["profiles"]}
+    assert set(profiles) == {"ollama", "google"}
+    assert profiles["google"]["model"] == "gemini-2.5-flash"
+    assert profiles["google"]["key_stored"] is True
+    assert profiles["google"]["num_predict"] == 4096
+    assert profiles["google"]["effort"] == "high"
+    assert mgr.sim is sim_before
+    assert mgr._config["llm"]["provider"] == "ollama"
+    written = config_path.read_text(encoding="utf-8")
+    assert "gemini-secret-xyz" not in written
+    assert "gemini-2.5-flash" in written
+    assert "google" in yaml.safe_load(written)["llm"]["providers"]
+
+    snapshot = mgr.save_settings({
+        "provider": "google", "model": "gemini-2.5-flash",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "temperature": 0.3, "num_predict": 4096, "num_ctx": 16384, "effort": "high",
+        "protocol": "linear", "max_turns": 2,
+        "roles": {role: None for role in ("DIRECTEUR", "COMPTABLE", "VENDEUR", "KARIM", "LUCAS", "SOPHIE", "MJ")},
+    })
+    assert snapshot["config"]["provider"] == "google"
+    assert snapshot["config"]["model"] == "gemini-2.5-flash"
+    assert snapshot["config"]["roles"]["DIRECTEUR"]["provider"] == "google"
+    assert snapshot["config"]["roles"]["MJ"]["provider"] == "google"
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert set(saved["llm"]["providers"]) == {"ollama", "google"}
+    assert "gemini-secret-xyz" not in json.dumps(mgr.get_settings_public())
+
+
+def test_manager_deletes_provider_profile_and_blocks_if_used(tmp_path: Path, monkeypatch) -> None:
+    mgr, config_path = _make_test_manager(tmp_path, monkeypatch)
+    mgr.save_provider_settings({
+        "provider": "google", "model": "gemini-2.5-flash",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "api_key": "gemini-secret-xyz",
+    })
+    settings = mgr.delete_provider_settings("google")
+    assert "google" not in [p["provider"] for p in settings["llm"]["profiles"]]
+    saved = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert "google" not in (saved["llm"].get("providers") or {})
+
+    mgr.save_provider_settings({
+        "provider": "google", "model": "gemini-2.5-flash",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+    })
+    base_payload = {
+        "provider": "ollama", "model": "mock-local", "base_url": "http://127.0.0.1:11434",
+        "temperature": 0.1, "protocol": "linear", "max_turns": 2,
+    }
+    mgr.save_settings({
+        **base_payload,
+        "roles": {"MJ": {
+            "provider": "google", "model": "gemini-2.5-flash",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        }},
+    })
+    with pytest.raises(ValueError, match="utilisé par"):
+        mgr.delete_provider_settings("google")
+
+    mgr.save_settings({
+        "provider": "google", "model": "gemini-2.5-flash",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "protocol": "linear", "max_turns": 2,
+        "roles": {role: None for role in ("DIRECTEUR", "COMPTABLE", "VENDEUR", "KARIM", "LUCAS", "SOPHIE", "MJ")},
+    })
+    with pytest.raises(ValueError, match="global"):
+        mgr.delete_provider_settings("google")
+
+
+def test_manager_saves_role_wiring_to_config_and_builds_per_role_clients(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAB_SIM_KEY_STORE_DIR", str(tmp_path / "user-secrets"))
+    for name in ("FAB_SIM_API_KEY_OPENAI", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for attr, value in {
+        "PROJECT_ROOT": tmp_path,
+        "BENCHMARKS_DIR": tmp_path / "benchmarks",
+        "BENCHMARK_LATEST_PATH": tmp_path / "benchmarks" / "latest.json",
+        "HISTORY_PATH": tmp_path / "protocol_history.json",
+        "MARATHON_ANALYSIS_PATH": tmp_path / "analyse_comparative.md",
+        "MARATHON_SUMMARY_PATH": tmp_path / "marathon_last.json",
+        "MARATHON_REPORTS_DIR": tmp_path / "rapports",
+    }.items():
+        monkeypatch.setattr(manager_module, attr, value)
+    config = {
+        "simulation": {
+            "protocol": "linear", "max_turns": 2, "event_probability": 0.0, "auto_delay_seconds": 0.0,
+            "random_seed": 42,
+            "hybrid": {"windows": [4, 5, 6], "max_signals_per_turn": 3, "max_signals_per_window": 1, "max_signals_per_agent_turn": 1},
+            "event_driven": {"max_activations": 6, "max_calls_per_agent": 1, "mj_intervient": False, "mj_interval": 3, "mj_max_interventions": 0, "des": {"day_start_hour": 8, "day_length_minutes": 600, "initial_spacing_minutes": 10, "direct_message_delay_minutes": 5, "broadcast_message_delay_minutes": 10, "mj_regie_times_minutes": []}},
+            "promo": {"enabled": False, "turns": [], "item_code": "ACIER", "discount_pct": 25, "max_units": 40},
+        },
+        "llm": {"provider": "ollama", "model": "mock-local", "base_url": "http://127.0.0.1:11434", "temperature": 0.1, "max_retries": 1, "num_predict": 500, "num_ctx": 2048, "think": False},
+        "web": {"host": "127.0.0.1", "port": 8000},
+        "marathon": {"turns_per_mode": 1, "order": ["linear", "hybrid", "event_driven"], "pause_between_modes_seconds": 0.0},
+        "benchmark": {"turns_per_run": 1, "seeds": [42], "protocols": ["linear", "hybrid", "event_driven"], "balanced_order": True, "mj_intervient": False, "pause_between_runs_seconds": 0.0},
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    mgr = SimulationManager(config_path=config_path, db_path=tmp_path / "main.db")
+
+    base_payload = {
+        "provider": "ollama", "model": "mock-local", "base_url": "http://127.0.0.1:11434",
+        "temperature": 0.1, "protocol": "linear", "max_turns": 2,
+    }
+    with pytest.raises(ValueError, match="Clé API requise"):
+        mgr.save_settings({
+            **base_payload,
+            "roles": {"MJ": {"provider": "openai", "model": "gpt-role", "base_url": "https://api.openai.com/v1"}},
+        })
+
+    snapshot = mgr.save_settings({
+        **base_payload,
+        "api_keys": {"openai": "sk-role-secret"},
+        "roles": {
+            "MJ": {
+                "provider": "openai", "model": "gpt-role", "base_url": "https://api.openai.com/v1",
+                "temperature": 0.0, "num_predict": 3000, "effort": "high",
+            },
+            "KARIM": {"provider": ""},
+            "DIRECTEUR": None,
+        },
+    })
+    assert snapshot["config"]["roles"]["MJ"]["provider"] == "openai"
+    assert snapshot["config"]["roles"]["MJ"]["model"] == "gpt-role"
+    assert snapshot["config"]["roles"]["KARIM"]["provider"] == "ollama"
+    assert snapshot["config"]["roles"]["KARIM"]["model"] == "mock-local"
+    assert mgr.sim.clients["MJ"].provider == "openai"
+    assert mgr.sim.clients["MJ"].model == "gpt-role"
+    assert mgr.sim.clients["KARIM"].provider == "ollama"
+    assert mgr.sim.clients["KARIM"].model == "mock-local"
+
+    written = config_path.read_text(encoding="utf-8")
+    assert "sk-role-secret" not in written
+    saved = yaml.safe_load(written)
+    assert saved["llm"]["roles"]["MJ"]["provider"] == "openai"
+    assert "KARIM" not in saved["llm"]["roles"]
+
+    public = mgr.get_settings_public()
+    assert public["llm"]["roles"]["MJ"]["configured"] is True
+    assert public["llm"]["roles"]["MJ"]["provider"] == "openai"
+    assert public["llm"]["roles"]["MJ"]["effort"] == "high"
+    assert public["llm"]["roles"]["KARIM"]["configured"] is False
+    assert public["llm"]["roles"]["KARIM"]["provider"] == "ollama"
+    assert public["llm"]["role_order"][0] == "DIRECTEUR"
+    assert "sk-role-secret" not in json.dumps(public)

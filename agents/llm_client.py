@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -8,6 +10,21 @@ import httpx
 
 from .providers import get_provider, normalize_provider
 from .secrets_store import get_api_key
+
+RATE_LIMIT_MAX_ATTEMPTS = 4
+RATE_LIMIT_MAX_WAIT_SECONDS = 120.0
+TRANSIENT_HTTP_STATUSES = (429, 500, 502, 503, 504, 529)
+_RATE_LIMIT_LOCK = threading.Lock()
+_RATE_LIMIT_STATE: dict[str, dict[str, float]] = {}
+
+
+def _rate_limit_key(provider: str, base_url: str, model: str) -> str:
+    return f"{provider}|{base_url}|{model}"
+
+
+def reset_rate_limit_state() -> None:
+    with _RATE_LIMIT_LOCK:
+        _RATE_LIMIT_STATE.clear()
 
 
 class LLMError(RuntimeError):
@@ -68,6 +85,134 @@ class BaseLLMClient:
         except Exception:
             detail = response.text[:300]
         return LLMError(f"{self.label} — clé API refusée (HTTP {response.status_code}) : {detail}")
+
+    def _wait_for_rate_slot(self) -> None:
+        key = _rate_limit_key(self.provider, self.base_url, self.model)
+        while True:
+            with _RATE_LIMIT_LOCK:
+                state = _RATE_LIMIT_STATE.setdefault(
+                    key, {"cooldown_until": 0.0, "next_allowed": 0.0, "min_interval": 0.0, "min_interval_until": 0.0}
+                )
+                now = time.monotonic()
+                interval_active = state["min_interval"] > 0 and now < state["min_interval_until"]
+                wait = state["cooldown_until"] - now
+                if interval_active:
+                    wait = max(wait, state["next_allowed"] - now)
+                if wait <= 0:
+                    if interval_active:
+                        state["next_allowed"] = now + state["min_interval"]
+                    return
+            time.sleep(min(max(wait, 0.05), 1.0))
+
+    @staticmethod
+    def _parse_retry_delay(response: httpx.Response) -> float:
+        delay = 0.0
+        header = response.headers.get("retry-after") or response.headers.get("Retry-After")
+        if header:
+            try:
+                delay = float(str(header).strip().rstrip("s"))
+            except ValueError:
+                delay = 0.0
+        text = response.text or ""
+        if delay <= 0:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict):
+                error = body.get("error") if isinstance(body.get("error"), dict) else body
+                if isinstance(error, dict):
+                    for detail in error.get("details") or []:
+                        if isinstance(detail, dict) and detail.get("retryDelay"):
+                            raw_delay = str(detail.get("retryDelay") or "")
+                            try:
+                                delay = float(raw_delay.rstrip("s"))
+                            except ValueError:
+                                pass
+                            if delay > 0:
+                                break
+                    if delay <= 0:
+                        message = str(error.get("message") or "")
+                        match = re.search(r"retry in ([\d.]+)s", message, re.I)
+                        if match:
+                            delay = float(match.group(1))
+        if delay <= 0:
+            match = re.search(r"retry(?:Delay|\s+after)?[:\s\"]+([\d.]+)s", text, re.I)
+            if match:
+                delay = float(match.group(1))
+        if delay <= 0:
+            delay = 5.0
+        return max(1.0, min(delay + 1.0, RATE_LIMIT_MAX_WAIT_SECONDS))
+
+    @staticmethod
+    def _is_daily_quota(response: httpx.Response) -> bool:
+        text = (response.text or "").lower()
+        return any(
+            token in text
+            for token in ("per day", "perday", "per_day", "daily limit", "requests per day")
+        )
+
+    def _note_rate_limit(self, response: httpx.Response) -> float:
+        delay = self._parse_retry_delay(response)
+        text = response.text or ""
+        rpm = 0.0
+        match = re.search(r"limit:\s*(\d+)", text, re.I)
+        if match:
+            try:
+                rpm = float(match.group(1))
+            except ValueError:
+                rpm = 0.0
+        key = _rate_limit_key(self.provider, self.base_url, self.model)
+        now = time.monotonic()
+        with _RATE_LIMIT_LOCK:
+            state = _RATE_LIMIT_STATE.setdefault(
+                key, {"cooldown_until": 0.0, "next_allowed": 0.0, "min_interval": 0.0, "min_interval_until": 0.0}
+            )
+            state["cooldown_until"] = max(state["cooldown_until"], now + delay)
+            if rpm > 0:
+                interval = max((60.0 / rpm) * 1.05, 1.0)
+                state["min_interval"] = interval
+                state["min_interval_until"] = max(state["min_interval_until"], now + 300.0)
+                state["next_allowed"] = max(state["next_allowed"], now + delay)
+        return delay
+
+    def _post_with_retry(self, post_fn: Any, max_attempts: int = RATE_LIMIT_MAX_ATTEMPTS) -> httpx.Response:
+        last_response: httpx.Response | None = None
+        rate_limit_failures = 0
+        for attempt in range(max_attempts):
+            self._wait_for_rate_slot()
+            response = post_fn()
+            last_response = response
+            status = response.status_code
+            if status not in TRANSIENT_HTTP_STATUSES:
+                return response
+            if status == 429:
+                if self._is_daily_quota(response):
+                    raise LLMError(
+                        f"{self.label} ({self.model}) — quota journalier épuisé (HTTP 429). "
+                        "Basculez sur un autre modèle/fournisseur ou réessayez après réinitialisation du quota. "
+                        f"Détail : {(response.text or '')[:300]}"
+                    )
+                rate_limit_failures += 1
+                delay = self._note_rate_limit(response)
+                if rate_limit_failures >= 2 or attempt + 1 >= max_attempts:
+                    raise LLMError(
+                        f"{self.label} ({self.model}) — limite de débit atteinte (HTTP 429). "
+                        f"Nouvelle tentative possible dans ~{delay:.0f} s. "
+                        "Réduisez le nombre d'appels, choisissez un autre modèle/fournisseur ou activez un plan payant. "
+                        f"Détail : {(response.text or '')[:300]}"
+                    )
+                time.sleep(delay)
+                continue
+            if attempt + 1 >= max_attempts:
+                raise LLMError(
+                    f"{self.label} ({self.model}) — service temporairement indisponible (HTTP {status}) "
+                    f"après {max_attempts} tentatives. Détail : {(response.text or '')[:300]}"
+                )
+            delay = min(2.0 * (2 ** attempt), 15.0)
+            time.sleep(delay)
+        assert last_response is not None
+        return last_response
 
     def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
         raise NotImplementedError
@@ -134,9 +279,13 @@ class OllamaClient(BaseLLMClient):
         url = f"{self.base_url}/api/chat"
         try:
             with httpx.Client(timeout=self._timeout()) as client:
-                response = client.post(url, json=self._payload(messages, include_think=True))
+                response = self._post_with_retry(
+                    lambda: client.post(url, json=self._payload(messages, include_think=True))
+                )
                 if response.status_code == 400 and "think" in response.text.lower():
-                    response = client.post(url, json=self._payload(messages, include_think=False))
+                    response = self._post_with_retry(
+                        lambda: client.post(url, json=self._payload(messages, include_think=False))
+                    )
         except httpx.TimeoutException as exc:
             raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
         except httpx.HTTPError as exc:
@@ -281,11 +430,15 @@ class OpenAICompatibleClient(BaseLLMClient):
             url = f"{base_url}/chat/completions"
             try:
                 with httpx.Client(timeout=self._timeout()) as client:
-                    response = self._post(client, base_url, messages, use_response_format=True)
+                    response = self._post_with_retry(
+                        lambda: self._post(client, base_url, messages, use_response_format=True)
+                    )
                     if response.status_code == 400 and any(
                         token in response.text.lower() for token in ("response_format", "json_object", "json mode")
                     ):
-                        response = self._post(client, base_url, messages, use_response_format=False)
+                        response = self._post_with_retry(
+                            lambda: self._post(client, base_url, messages, use_response_format=False)
+                        )
             except httpx.TimeoutException as exc:
                 raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
             except httpx.HTTPError as exc:
@@ -431,7 +584,9 @@ class AnthropicClient(BaseLLMClient):
             payload["system"] = "\n\n".join(system_parts)
         try:
             with httpx.Client(timeout=self._timeout()) as client:
-                response = client.post(url, headers=self._headers(), json=payload)
+                response = self._post_with_retry(
+                    lambda: client.post(url, headers=self._headers(), json=payload)
+                )
         except httpx.TimeoutException as exc:
             raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
         except httpx.HTTPError as exc:
@@ -566,10 +721,10 @@ class GeminiClient(BaseLLMClient):
         url = f"{self.base_url}/models/{model_path}:generateContent"
         try:
             with httpx.Client(timeout=self._timeout()) as client:
-                response = self._post(client, payload)
+                response = self._post_with_retry(lambda: self._post(client, payload))
                 if response.status_code == 400 and "responsemimetype" in response.text.lower():
                     payload["generationConfig"].pop("responseMimeType", None)
-                    response = self._post(client, payload)
+                    response = self._post_with_retry(lambda: self._post(client, payload))
         except httpx.TimeoutException as exc:
             raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
         except httpx.HTTPError as exc:

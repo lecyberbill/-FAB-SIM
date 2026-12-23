@@ -134,6 +134,17 @@ def generate_technical_report(
     add(f"| Version Ollama (au moment du rapport) | {ollama.get('version') or 'non disponible'} |")
     add(f"| Digest du modèle | `{ollama.get('digest') or 'à relever via ollama show / api/tags'}` |")
     add(f"| Température | {temperature} |")
+    roles_cfg = manifest.get("roles") if isinstance(manifest.get("roles"), dict) else None
+    if not roles_cfg and isinstance(llm_cfg.get("roles"), dict):
+        roles_cfg = llm_cfg.get("roles")
+    if roles_cfg:
+        roles_summary = "; ".join(
+            f"{role}: {profile.get('provider', '?')}/{profile.get('model', '?')}"
+            for role, profile in roles_cfg.items()
+            if isinstance(profile, dict)
+        )
+        if roles_summary:
+            add(f"| Câblage par rôle | {roles_summary} |")
     add(f"| Probabilité d'aléa par tour | {event_probability * 100:.0f} % |")
     add(f"| Plan expérimental | {n_protocols} protocoles × {n_seeds} graine(s) × {turns_per_run} tours = {manifest.get('total_runs', n_total)} runs |")
     add(f"| Runs valides analysés | {n_valid} / {n_total} |")

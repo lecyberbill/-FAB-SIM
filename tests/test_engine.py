@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from agents.llm_client import LLMResponse
+from agents.llm_client import LLMError, LLMResponse
 from agents.prompts import MJ_REGIE_SYSTEM_PROMPT, MJ_SYSTEM_PROMPT, ROLE_SYSTEM_PROMPTS
 from agents.schemas import MJEvent
 from analytics.drift_metrics import compute_metrics
@@ -725,3 +725,166 @@ def test_event_driven_without_oracle_intervention(tmp_path: Path) -> None:
     assert not sim.db.query("SELECT * FROM messages WHERE sender = 'MJ'")
     opening = sim.db.query("SELECT * FROM timeline_events WHERE kind = 'fenetre' ORDER BY id ASC")[0]
     assert "Oracle régisseur : non" in opening["detail"]
+
+
+def test_director_context_contains_pilotage_facts(tmp_path: Path) -> None:
+    sim = make_sim(tmp_path, noop_responder)
+    order_id = add_order(sim, "T3", 1, "LATE", due_turn=2)
+    sim.production.capture_stock_snapshot(1)
+    context = sim.context.build("DIRECTEUR")
+    assert "FAITS DE PILOTAGE" in context
+    assert f"CMD #{order_id}" in context
+    assert "TITANE : besoin 2" in context
+    assert "écart besoins - stock - transit" in context
+    assert "annulation 20 %" in context
+    assert "RETOUR TERRAIN ATELIER" in context
+    assert "Charge restante" in context
+    assert "Machines (dernier état connu)" in context
+
+
+def test_turn_error_rolls_back_partial_writes_and_can_be_replayed(tmp_path: Path) -> None:
+    def boom(system_prompt: str, user_prompt: str) -> Any:
+        raise RuntimeError("panne simulée en pleine phase")
+
+    sim = make_sim(tmp_path, boom)
+    assert sim.checkpoint_path.exists() is False
+    result = sim.run_turn()
+    assert result["ok"] is False
+    assert "panne simulée" in result["error"]
+    assert sim.checkpoint_path.exists() is False
+    state = sim.get_state() or {}
+    assert state["current_turn"] == 1
+    assert sim.db.scalar("SELECT COUNT(*) FROM agent_calls") == 0
+    assert sim.db.scalar("SELECT COUNT(*) FROM orders") == 0
+    assert sim.db.scalar("SELECT COUNT(*) FROM timeline_events") == 0
+    assert sim.accounting.cash() == 25_000.0
+
+    sim.llm.responder = noop_responder
+    for role in sim.clients:
+        sim.clients[role] = sim.llm
+    retry = sim.run_turn()
+    assert retry["ok"] is True
+    assert (sim.get_state() or {})["current_turn"] == 2
+    assert sim.db.scalar("SELECT COUNT(*) FROM agent_calls") > 0
+
+
+def test_infrastructure_llm_error_aborts_turn_without_partial_writes(tmp_path: Path) -> None:
+    def responder(system_prompt: str, user_prompt: str) -> Any:
+        if "Oracle du Marché" in system_prompt:
+            turn = int(re.search(r"TOUR (\d+)", user_prompt).group(1))
+            return {
+                "reflexion_interne": "Commande créée avant la panne.",
+                "nouveaux_ordres": [
+                    {
+                        "client_name": "Client Panne",
+                        "product_code": "V1",
+                        "quantity": 1,
+                        "unit_price": 450.0,
+                        "due_turn": turn + 3,
+                        "penalty_per_late_turn": 100.0,
+                    }
+                ],
+                "evenement": None,
+            }
+        raise LLMError("Google Gemini — limite de débit atteinte (HTTP 429).")
+
+    sim = make_sim(tmp_path, responder)
+    result = sim.run_turn()
+    assert result["ok"] is False
+    assert "limite de débit" in result["error"]
+    state = sim.get_state() or {}
+    assert state["current_turn"] == 1
+    assert sim.db.scalar("SELECT COUNT(*) FROM orders") == 0
+    assert sim.db.scalar("SELECT COUNT(*) FROM agent_calls") == 0
+    assert sim.db.scalar("SELECT COUNT(*) FROM audit_log") == 0
+    assert sim.db.scalar("SELECT COUNT(*) FROM timeline_events") == 0
+    assert sim.accounting.cash() == 25_000.0
+    assert sim.checkpoint_path.exists() is False
+
+    sim.llm.responder = noop_responder
+    for role in sim.clients:
+        sim.clients[role] = sim.llm
+    assert sim.run_turn()["ok"] is True
+    assert (sim.get_state() or {})["current_turn"] == 2
+
+
+def test_startup_restores_turn_checkpoint_after_crash(tmp_path: Path) -> None:
+    sim = make_sim(tmp_path, noop_responder)
+    sim.db.backup_to(sim.checkpoint_path)
+    sim.db.execute(
+        "INSERT INTO orders (turn_created, client_name, product_code, quantity, unit_price, due_turn, "
+        "penalty_per_late_turn, status) VALUES (1, 'Écriture partielle', 'V1', 1, 500.0, 4, 100.0, 'PROPOSED')"
+    )
+    sim.db.execute("UPDATE simulation_state SET current_turn = 7 WHERE id = 1")
+    sim.db.close()
+
+    config = {
+        "simulation": {
+            "protocol": "linear",
+            "max_turns": 5,
+            "event_probability": 0.0,
+            "auto_delay_seconds": 0.0,
+            "random_seed": 42,
+        },
+        "llm": {
+            "provider": "ollama",
+            "model": "scripted-mock",
+            "base_url": "http://mock",
+            "temperature": 0.0,
+            "timeout_seconds": 10,
+            "max_retries": 2,
+            "num_predict": 1000,
+            "num_ctx": 4096,
+            "think": False,
+        },
+    }
+    restored = Simulator(config, db_path=tmp_path / "test.db", llm_client=ScriptedLLM(noop_responder), reset=False)
+    restored.report_path = tmp_path / "rapport_autopsie.md"
+    assert restored.db.scalar("SELECT COUNT(*) FROM orders WHERE client_name = 'Écriture partielle'") == 0
+    assert (restored.get_state() or {})["current_turn"] == 1
+    assert restored.checkpoint_path.exists() is False
+
+
+def test_simulator_routes_calls_to_per_role_clients_and_records_model(tmp_path: Path) -> None:
+    oracle_llm = ScriptedLLM(noop_responder)
+    oracle_llm.model = "oracle-model"
+    oracle_llm.provider = "openai"
+    worker_llm = ScriptedLLM(noop_responder)
+    worker_llm.model = "worker-model"
+    worker_llm.provider = "ollama"
+    clients: dict[str, Any] = {role: worker_llm for role in D.AGENT_ROLES}
+    clients["MJ"] = oracle_llm
+    config = {
+        "simulation": {
+            "protocol": "linear",
+            "max_turns": 2,
+            "event_probability": 0.0,
+            "auto_delay_seconds": 0.0,
+            "random_seed": 42,
+        },
+        "llm": {
+            "provider": "ollama",
+            "model": "worker-model",
+            "base_url": "http://mock",
+            "temperature": 0.0,
+            "timeout_seconds": 10,
+            "max_retries": 2,
+            "num_predict": 1000,
+            "num_ctx": 4096,
+            "think": False,
+        },
+    }
+    sim = Simulator(config, db_path=tmp_path / "roles.db", llm_clients=clients, reset=True)
+    sim.report_path = tmp_path / "rapport_autopsie.md"
+    result = sim.run_turn()
+    assert result["ok"] is True
+    assert oracle_llm.calls and worker_llm.calls
+    oracle_rows = sim.db.query("SELECT provider, model FROM agent_calls WHERE role = 'MJ'")
+    assert oracle_rows and all(r["provider"] == "openai" and r["model"] == "oracle-model" for r in oracle_rows)
+    worker_rows = sim.db.query("SELECT provider, model FROM agent_calls WHERE role != 'MJ'")
+    assert worker_rows and all(r["provider"] == "ollama" and r["model"] == "worker-model" for r in worker_rows)
+    snap = sim.snapshot()
+    assert snap["config"]["roles"]["MJ"]["model"] == "oracle-model"
+    assert snap["config"]["roles"]["MJ"]["provider"] == "openai"
+    assert snap["config"]["roles"]["KARIM"]["model"] == "worker-model"
+    assert all(row["provider"] == "openai" for row in snap["agent_calls"] if row["role"] == "MJ")

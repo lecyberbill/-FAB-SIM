@@ -21,6 +21,8 @@ venv/
 # Runtime data & harvest artifacts (kept locally / archived separately)
 fab_sim.db
 fab_sim.db-*
+*.turn_checkpoint.db
+*.turn_checkpoint.db-*
 *.sqlite
 *.sqlite3
 protocol_history.json
