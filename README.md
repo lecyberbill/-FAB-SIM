@@ -1,5 +1,9 @@
 # FAB-SIM
 
+
+<img width="1206" height="3281" alt="image" src="https://github.com/user-attachments/assets/43b592df-c7c4-4c2f-b470-ee444ef473a8" />
+
+
 > **Fonderie & Automates Boréal** — un banc d'essai pour étudier les **modes de gouvernance entre agents LLM**.
 >
 > *Le casting est loufoque. Le protocole, lui, est sérieux.*
