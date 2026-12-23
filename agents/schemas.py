@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -191,13 +192,18 @@ class MJOrder(BaseModel):
     def _coerce_int(cls, value: Any) -> Any:
         if isinstance(value, bool):
             raise ValueError("entier attendu")
-        if isinstance(value, str):
-            try:
-                return int(float(value.strip().replace(",", ".")))
-            except ValueError as exc:
-                raise ValueError("entier attendu") from exc
-        if isinstance(value, float) and value.is_integer():
+        if isinstance(value, (int, float)):
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError("entier attendu")
             return int(value)
+        if isinstance(value, str):
+            match = re.search(r"[-+]?\d+(?:[.,]\d+)?", value.replace(" ", ""))
+            if not match:
+                raise ValueError("entier attendu")
+            number = float(match.group(0).replace(",", "."))
+            if not number.is_integer():
+                raise ValueError("entier attendu")
+            return int(number)
         return value
 
     @field_validator("unit_price", "penalty_per_late_turn", mode="before")
@@ -205,10 +211,15 @@ class MJOrder(BaseModel):
     def _coerce_float(cls, value: Any) -> Any:
         if isinstance(value, bool):
             raise ValueError("nombre attendu")
+        if isinstance(value, (int, float)):
+            return float(value)
         if isinstance(value, str):
-            text = value.strip().replace("€", "").replace(" ", "").replace(",", ".")
+            cleaned = value.strip().replace("€", "").replace(" ", "").replace(",", ".")
+            match = re.search(r"[-+]?\d+(?:\.\d+)?", cleaned)
+            if not match:
+                raise ValueError("nombre attendu")
             try:
-                return float(text)
+                return float(match.group(0))
             except ValueError as exc:
                 raise ValueError("nombre attendu") from exc
         return value
