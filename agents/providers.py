@@ -104,11 +104,11 @@ PROVIDERS: dict[str, dict[str, Any]] = {
         "label": "OpenAI-compatible (personnalisé)",
         "api_style": "openai",
         "requires_key": False,
-        "default_base_url": "http://127.0.0.1:8000/v1",
+        "default_base_url": "http://localhost:1234/v1",
         "default_model": "",
         "env_key": "FAB_SIM_API_KEY_CUSTOM",
         "fallback_env": "OPENAI_API_KEY",
-        "description": "Tout serveur compatible OpenAI (vLLM, LM Studio, LiteLLM, proxy interne...). Clé optionnelle.",
+        "description": "Tout serveur compatible OpenAI (vLLM, LM Studio, LiteLLM, proxy interne...). Pour LM Studio, activez le serveur local et utilisez http://localhost:1234/v1 (avec /v1). Clé optionnelle.",
         "key_hint": "Clé API (optionnelle)",
     },
 }

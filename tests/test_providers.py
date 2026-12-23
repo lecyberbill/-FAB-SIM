@@ -136,6 +136,38 @@ def test_openai_compatible_chat_payload_and_usage(monkeypatch) -> None:
     assert call["json"]["response_format"] == {"type": "json_object"}
 
 
+def test_openai_compatible_falls_back_to_v1_when_custom_url_lacks_it(monkeypatch) -> None:
+    calls: list[str] = []
+
+    class FallbackHttpClient(FakeHttpClient):
+        def post(self, url: str, headers: dict[str, str] | None = None, json: dict[str, Any] | None = None) -> FakeResponse:
+            calls.append(url)
+            if len(calls) == 1:
+                # LM Studio / proxys peuvent renvoyer ce message sans /v1.
+                return FakeResponse({"error": "Unexpected endpoint or method. (POST /chat/completions)"}, status_code=200)
+            return FakeResponse(
+                {
+                    "model": "test-model",
+                    "choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 4},
+                }
+            )
+
+    monkeypatch.setattr(llm_module.httpx, "Client", FallbackHttpClient)
+    cfg = _cfg("custom")
+    cfg["base_url"] = "http://localhost:1234"
+    client = build_llm_client(cfg, api_key="")
+    response = client.chat([{"role": "user", "content": "user"}])
+    assert response.content == '{"ok": true}'
+    assert calls == [
+        "http://localhost:1234/chat/completions",
+        "http://localhost:1234/v1/chat/completions",
+    ]
+    # Le fournisseur personnalisé propose désormais /v1 par défaut (LM Studio).
+    from agents.providers import get_provider
+    assert get_provider("custom")["default_base_url"] == "http://localhost:1234/v1"
+
+
 def test_anthropic_chat_payload_and_usage(monkeypatch) -> None:
     FakeHttpClient.calls = []
     FakeHttpClient.response = FakeResponse(

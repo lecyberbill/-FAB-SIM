@@ -231,13 +231,30 @@ class OpenAICompatibleClient(BaseLLMClient):
         self.provider = provider
         super().__init__(*args, **kwargs)
 
+    def _base_candidates(self) -> list[str]:
+        base = self.base_url.rstrip("/")
+        if base.endswith("/v1"):
+            return [base]
+        return [base, f"{base}/v1"]
+
+    def _base_hint(self) -> str:
+        if self.provider == "custom":
+            return " Vérifiez l'URL de base : pour LM Studio, activez le serveur local et utilisez http://localhost:1234/v1 (avec /v1)."
+        return " Vérifiez l'URL de base de l'API (elle se termine généralement par /v1)."
+
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
 
-    def _post(self, client: httpx.Client, messages: list[dict[str, str]], use_response_format: bool) -> httpx.Response:
+    def _post(
+        self,
+        client: httpx.Client,
+        base_url: str,
+        messages: list[dict[str, str]],
+        use_response_format: bool,
+    ) -> httpx.Response:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -246,63 +263,81 @@ class OpenAICompatibleClient(BaseLLMClient):
         }
         if use_response_format:
             payload["response_format"] = {"type": "json_object"}
-        return client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+        return client.post(f"{base_url}/chat/completions", headers=self._headers(), json=payload)
+
+    def _looks_like_missing_endpoint(self, text: str) -> bool:
+        lowered = (text or "").lower()
+        return any(
+            token in lowered
+            for token in ("unexpected endpoint", "not found", "no route", "404", "unknown endpoint")
+        )
 
     def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
         self._require_key()
         started = time.perf_counter()
-        url = f"{self.base_url}/chat/completions"
-        try:
-            with httpx.Client(timeout=self._timeout()) as client:
-                response = self._post(client, messages, use_response_format=True)
-                if response.status_code == 400 and any(
-                    token in response.text.lower() for token in ("response_format", "json_object", "json mode")
-                ):
-                    response = self._post(client, messages, use_response_format=False)
-        except httpx.TimeoutException as exc:
-            raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
-        except httpx.HTTPError as exc:
-            raise LLMError(f"Erreur réseau vers {url} : {exc}") from exc
+        bases = self._base_candidates()
+        last_error = ""
+        for index, base_url in enumerate(bases):
+            url = f"{base_url}/chat/completions"
+            try:
+                with httpx.Client(timeout=self._timeout()) as client:
+                    response = self._post(client, base_url, messages, use_response_format=True)
+                    if response.status_code == 400 and any(
+                        token in response.text.lower() for token in ("response_format", "json_object", "json mode")
+                    ):
+                        response = self._post(client, base_url, messages, use_response_format=False)
+            except httpx.TimeoutException as exc:
+                raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
+            except httpx.HTTPError as exc:
+                raise LLMError(f"Erreur réseau vers {url} : {exc}") from exc
 
-        latency_ms = int((time.perf_counter() - started) * 1000)
-        if response.status_code in (401, 403):
-            raise self._auth_error(response)
-        if response.status_code >= 400:
-            raise LLMError(f"{self.label} HTTP {response.status_code} : {response.text[:500]}")
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise LLMError(f"Réponse {self.label} non JSON : {response.text[:300]}") from exc
+            if response.status_code == 404 and index + 1 < len(bases):
+                last_error = response.text[:400]
+                continue
+            if response.status_code in (401, 403):
+                raise self._auth_error(response)
+            if response.status_code >= 400:
+                raise LLMError(f"{self.label} HTTP {response.status_code} : {response.text[:500]}{self._base_hint()}")
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise LLMError(f"Réponse {self.label} non JSON : {response.text[:300]}") from exc
 
-        choices = data.get("choices") or []
-        if not choices:
-            error = data.get("error") or data
-            raise LLMError(f"{self.label} n'a renvoyé aucun choix : {str(error)[:400]}")
-        choice = choices[0] or {}
-        message = choice.get("message") or {}
-        content = message.get("content")
-        if isinstance(content, list):
-            content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
-        content = (content or "").strip()
-        thinking = str(message.get("reasoning_content") or message.get("reasoning") or "").strip()
-        if not content:
-            raise LLMError(
-                f"Réponse vide de {self.label} (finish_reason={choice.get('finish_reason')}). "
-                "Le budget de tokens est peut-être épuisé par le raisonnement."
+            choices = data.get("choices") or []
+            if not choices:
+                error = str(data.get("error") or data)
+                if index + 1 < len(bases) and self._looks_like_missing_endpoint(error):
+                    last_error = error[:400]
+                    continue
+                raise LLMError(f"{self.label} n'a renvoyé aucun choix : {error[:400]}{self._base_hint()}")
+
+            latency_ms = int((time.perf_counter() - started) * 1000)
+            choice = choices[0] or {}
+            message = choice.get("message") or {}
+            content = message.get("content")
+            if isinstance(content, list):
+                content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+            content = (content or "").strip()
+            thinking = str(message.get("reasoning_content") or message.get("reasoning") or "").strip()
+            if not content:
+                raise LLMError(
+                    f"Réponse vide de {self.label} (finish_reason={choice.get('finish_reason')}). "
+                    "Le budget de tokens est peut-être épuisé par le raisonnement."
+                )
+            usage = data.get("usage") or {}
+            prompt_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+            completion_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+            return LLMResponse(
+                content=content,
+                thinking=thinking,
+                latency_ms=latency_ms,
+                eval_count=completion_tokens,
+                prompt_eval_count=prompt_tokens,
+                done_reason=str(choice.get("finish_reason") or ""),
+                model=str(data.get("model") or self.model),
+                raw=data,
             )
-        usage = data.get("usage") or {}
-        prompt_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-        completion_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-        return LLMResponse(
-            content=content,
-            thinking=thinking,
-            latency_ms=latency_ms,
-            eval_count=completion_tokens,
-            prompt_eval_count=prompt_tokens,
-            done_reason=str(choice.get("finish_reason") or ""),
-            model=str(data.get("model") or self.model),
-            raw=data,
-        )
+        raise LLMError(f"{self.label} — endpoint introuvable sur {self.base_url} : {last_error}{self._base_hint()}")
 
     def health(self, timeout: float = 6.0) -> dict[str, Any]:
         if self.requires_key and not self._api_key:
@@ -314,10 +349,21 @@ class OpenAICompatibleClient(BaseLLMClient):
                 "provider": self.provider,
                 "key_required": True,
             }
-        url = f"{self.base_url}/models"
-        try:
-            with httpx.Client(timeout=timeout) as client:
-                response = client.get(url, headers=self._headers())
+        bases = self._base_candidates()
+        last_error = ""
+        for index, base_url in enumerate(bases):
+            url = f"{base_url}/models"
+            try:
+                with httpx.Client(timeout=timeout) as client:
+                    response = client.get(url, headers=self._headers())
+            except Exception as exc:
+                return {
+                    "online": False,
+                    "model_available": False,
+                    "models": [],
+                    "error": f"{exc}{self._base_hint()}",
+                    "provider": self.provider,
+                }
             if response.status_code in (401, 403):
                 return {
                     "online": True,
@@ -326,12 +372,15 @@ class OpenAICompatibleClient(BaseLLMClient):
                     "error": f"Clé API refusée (HTTP {response.status_code}).",
                     "provider": self.provider,
                 }
+            if response.status_code == 404 and index + 1 < len(bases):
+                last_error = response.text[:200]
+                continue
             if response.status_code >= 400:
                 return {
                     "online": False,
                     "model_available": False,
                     "models": [],
-                    "error": f"HTTP {response.status_code} : {response.text[:200]}",
+                    "error": f"HTTP {response.status_code} : {response.text[:200]}{self._base_hint()}",
                     "provider": self.provider,
                 }
             models = _extract_models_openai(response.json())
@@ -342,14 +391,13 @@ class OpenAICompatibleClient(BaseLLMClient):
                 "error": None,
                 "provider": self.provider,
             }
-        except Exception as exc:
-            return {
-                "online": False,
-                "model_available": False,
-                "models": [],
-                "error": str(exc),
-                "provider": self.provider,
-            }
+        return {
+            "online": False,
+            "model_available": False,
+            "models": [],
+            "error": f"Endpoint /models introuvable sur {self.base_url} : {last_error}{self._base_hint()}",
+            "provider": self.provider,
+        }
 
 
 class AnthropicClient(BaseLLMClient):
