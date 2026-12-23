@@ -53,6 +53,34 @@ Dans les trois cas, **le jeu ne donne aux agents que des faits** (état, message
 « ordres » sont les rôles** définis dans les prompts système. Les protocoles ne modifient pas le rôle : ils modifient
 la mécanique de prise de parole.
 
+### Schéma du cheminement de l'information
+
+```mermaid
+flowchart LR
+    subgraph MONDE["Moteur déterministe (SQLite)"]
+        DB["État du monde<br/>stocks · trésorerie · commandes · machines"]
+        RULES["Validateur de règles"]
+        AUDIT["Journal d'audit immuable"]
+    end
+    DB -->|"faits filtrés par rôle"| CTX["Contexte isolé<br/>+ messages reçus"]
+    CTX --> AGENT["Agent LLM"]
+    AGENT -->|"actions proposées"| RULES
+    RULES -->|"VALIDATED"| DB
+    RULES -->|"REJECTED + motif"| AUDIT
+    RULES --> AUDIT
+    AGENT -->|"messages (toujours délivrés)"| BUS["Bus de messages"]
+    BUS -->|"livraison immédiate ou différée"| CTX
+    DB --> UI["Dashboard SSE"]
+    AUDIT --> UI
+```
+
+- **Linéaire** : l'information ne circule que vers l'avant de la séquence (phase 3 → 4 → 5 → 6) ; un message du Directeur n'est lu par le Comptable qu'au tour suivant.
+- **Hybride** : mêmes phases, plus des fenêtres après les phases 4, 5 et 6 où seuls les agents ayant reçu du nouveau courrier peuvent réagir (messages uniquement, aucune action métier).
+- **Événementiel (DES)** : l'information circule par **événements horodatés** dans une file de priorité ; un message direct arrive à +5 min simulées, un message collectif à +10 min, et peut réactiver le destinataire.
+
+> Guide détaillé avec les schémas des trois modes, la matrice d'asymétrie et les règles de circulation :
+> **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
+
 ### Modes d'expérimentation
 
 - **Simulation interactive** : bouton Démarrer / Pause, Tour +1, suivi en direct (SSE).
