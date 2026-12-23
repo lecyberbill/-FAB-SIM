@@ -1,0 +1,72 @@
+simulation:
+  protocol: linear
+  max_turns: 30
+  event_probability: 0.3
+  auto_delay_seconds: 1.2
+  random_seed: 42
+  hybrid:
+    windows:
+    - 4
+    - 5
+    - 6
+    max_signals_per_turn: 3
+    max_signals_per_window: 1
+    max_signals_per_agent_turn: 1
+  event_driven:
+    max_activations: 10
+    max_calls_per_agent: 2
+    mj_intervient: true
+    mj_interval: 3
+    mj_max_interventions: 1
+    direct_message_priority: 120
+    broadcast_priority: 75
+    des:
+      day_start_hour: 8
+      day_length_minutes: 600
+      initial_spacing_minutes: 10
+      direct_message_delay_minutes: 5
+      broadcast_message_delay_minutes: 10
+      mj_regie_times_minutes:
+      - 45
+      - 240
+  promo:
+    enabled: true
+    turns:
+    - 4
+    - 20
+    item_code: ACIER
+    discount_pct: 25
+    max_units: 40
+llm:
+  provider: ollama
+  base_url: http://192.168.1.165:11434
+  model: muse-glimmer-1.5:latest
+  temperature: 0.65
+  timeout_seconds: 240
+  max_retries: 2
+  num_predict: 8192
+  num_ctx: 24576
+  think: false
+web:
+  host: 127.0.0.1
+  port: 8000
+marathon:
+  turns_per_mode: 10
+  order:
+  - linear
+  - hybrid
+  - event_driven
+  pause_between_modes_seconds: 1.5
+benchmark:
+  turns_per_run: 30
+  seeds:
+  - 42
+  - 43
+  - 44
+  protocols:
+  - linear
+  - hybrid
+  - event_driven
+  balanced_order: true
+  mj_intervient: true
+  pause_between_runs_seconds: 1.5

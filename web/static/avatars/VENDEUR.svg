@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="52" height="52">
+  <style>
+    .mb-head { transform-origin: 32px 54px; animation: mb-bob 3.2s ease-in-out infinite; }
+    .mb-brow { animation: mb-raise 3.2s ease-in-out infinite; }
+    .mb-spark { transform-origin: 51px 13px; animation: mb-twinkle 2.4s ease-in-out infinite; }
+    @keyframes mb-bob { 0%, 100% { transform: rotate(-1.5deg); } 50% { transform: rotate(1.5deg) translateY(-1px); } }
+    @keyframes mb-raise { 0%, 60%, 100% { transform: translateY(0); } 80% { transform: translateY(-2px); } }
+    @keyframes mb-twinkle { 0%, 100% { transform: scale(0.5) rotate(0deg); opacity: 0.3; } 50% { transform: scale(1.1) rotate(25deg); opacity: 1; } }
+  </style>
+  <rect width="64" height="64" rx="12" fill="#2d1824" stroke="#d56aa0" stroke-width="2" />
+  <path class="mb-spark" d="M51 8 L52.3 11.7 L56 13 L52.3 14.3 L51 18 L49.7 14.3 L46 13 L49.7 11.7 Z" fill="#f9a8d4" />
+  <g class="mb-head">
+    <path d="M12 64 C12 50, 52 50, 52 64 Z" fill="#4d243b" />
+    <path d="M26 52 L32 59 L38 52 Z" fill="#d56aa0" />
+    <rect x="20" y="17" width="24" height="29" rx="11" fill="#e6b89c" />
+    <path d="M19 25 C19 13, 45 12, 46 24 C42 18, 25 18, 19 25 Z" fill="#27272a" />
+    <path d="M24 16 C28 11, 37 12, 40 16 Z" fill="#27272a" />
+    <path d="M23.5 27.5 Q26.5 26 29.5 27.5" stroke="#27272a" stroke-width="1.6" fill="none" stroke-linecap="round" />
+    <path class="mb-brow" d="M34.5 27 Q37.5 24.8 40.5 27" stroke="#27272a" stroke-width="1.6" fill="none" stroke-linecap="round" />
+    <circle cx="26.5" cy="31.5" r="1.8" fill="#18181b" />
+    <circle cx="37.5" cy="31.5" r="1.8" fill="#18181b" />
+    <path d="M26.5 38.5 Q32 44 37.5 38.5" stroke="#7c4a38" stroke-width="1.8" fill="#fff" stroke-linecap="round" />
+  </g>
+</svg>

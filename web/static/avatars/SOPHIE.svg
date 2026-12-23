@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="52" height="52">
+  <style>
+    .sl-head { transform-origin: 32px 54px; animation: sl-sway 3.6s ease-in-out infinite; }
+    .sl-eye-r { transform-origin: 37.5px 32px; animation: sl-wink 5s infinite; }
+    .sl-bun { transform-origin: 32px 15px; animation: sl-bounce 3.6s ease-in-out infinite; }
+    @keyframes sl-sway { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(1.8deg); } }
+    @keyframes sl-wink { 0%, 88%, 94%, 100% { transform: scaleY(1); } 91% { transform: scaleY(0.1); } }
+    @keyframes sl-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1px); } }
+  </style>
+  <rect width="64" height="64" rx="12" fill="#211b36" stroke="#a78bfa" stroke-width="2" />
+  <g class="sl-head">
+    <path d="M13 64 C13 51, 51 51, 51 64 Z" fill="#3b2f63" />
+    <path d="M27 52 L32 59 L37 52 Z" fill="#a78bfa" />
+    <circle class="sl-bun" cx="32" cy="14" r="6" fill="#6b4423" />
+    <rect x="20" y="19" width="24" height="27" rx="11" fill="#f2cfb6" />
+    <path d="M19 27 C19 16, 45 16, 45 27 C41 21, 23 21, 19 27 Z" fill="#6b4423" />
+    <path d="M20 22.5 Q32 19 44 22.5" stroke="#a78bfa" stroke-width="2.5" fill="none" stroke-linecap="round" />
+    <circle cx="26.5" cy="32" r="1.7" fill="#1f2937" />
+    <circle class="sl-eye-r" cx="37.5" cy="32" r="1.7" fill="#1f2937" />
+    <path d="M21 28.5 H43 V34 C43 36 34.5 36 32 34 C29.5 36 21 36 21 34 Z" fill="#ddd6fe" fill-opacity="0.22" stroke="#c4b5fd" stroke-width="1.2" />
+    <path d="M28 39.5 Q32 42.5 36 39.5" stroke="#8c5e4c" stroke-width="1.5" fill="none" stroke-linecap="round" />
+  </g>
+</svg>

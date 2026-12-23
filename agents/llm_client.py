@@ -1,0 +1,660 @@
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from .providers import get_provider, normalize_provider
+from .secrets_store import get_api_key
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+@dataclass
+class LLMResponse:
+    content: str
+    thinking: str
+    latency_ms: int
+    eval_count: int = 0
+    prompt_eval_count: int = 0
+    done_reason: str | None = None
+    model: str = ""
+    raw: dict[str, Any] | None = None
+
+
+class BaseLLMClient:
+    provider = "unknown"
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        api_key: str = "",
+        temperature: float = 0.65,
+        timeout: float = 240.0,
+        num_predict: int = 2400,
+        num_ctx: int = 8192,
+        think: bool = False,
+        requires_key: bool = False,
+        label: str = "",
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self._api_key = api_key or ""
+        self.temperature = float(temperature)
+        self.timeout = float(timeout)
+        self.num_predict = int(num_predict)
+        self.num_ctx = int(num_ctx)
+        self.think = bool(think)
+        self.requires_key = bool(requires_key)
+        self.label = label or self.provider
+
+    def _require_key(self) -> None:
+        if self.requires_key and not self._api_key:
+            raise LLMError(f"Clé API manquante pour {self.label}. Renseignez-la dans Réglages.")
+
+    def _timeout(self) -> httpx.Timeout:
+        return httpx.Timeout(self.timeout, connect=10.0)
+
+    def _auth_error(self, response: httpx.Response) -> LLMError:
+        detail = ""
+        try:
+            body = response.json()
+            detail = str((body.get("error") or {}).get("message") or body.get("error") or "")[:300]
+        except Exception:
+            detail = response.text[:300]
+        return LLMError(f"{self.label} — clé API refusée (HTTP {response.status_code}) : {detail}")
+
+    def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
+        raise NotImplementedError
+
+    def health(self, timeout: float = 6.0) -> dict[str, Any]:
+        return {
+            "online": False,
+            "model_available": False,
+            "models": [],
+            "error": "Health check non implémenté.",
+            "provider": self.provider,
+        }
+
+
+class OllamaClient(BaseLLMClient):
+    provider = "ollama"
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        temperature: float = 0.65,
+        timeout: float = 240.0,
+        num_predict: int = 2400,
+        num_ctx: int = 8192,
+        think: bool = False,
+        api_key: str = "",
+        requires_key: bool = False,
+        label: str = "Ollama (local)",
+    ) -> None:
+        super().__init__(
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            temperature=temperature,
+            timeout=timeout,
+            num_predict=num_predict,
+            num_ctx=num_ctx,
+            think=think,
+            requires_key=False,
+            label=label,
+        )
+
+    def _payload(self, messages: list[dict[str, str]], include_think: bool = True) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "stream": False,
+            "format": "json",
+            "keep_alive": "15m",
+            "options": {
+                "temperature": self.temperature,
+                "num_predict": self.num_predict,
+                "num_ctx": self.num_ctx,
+                "top_p": 0.9,
+            },
+        }
+        if include_think:
+            payload["think"] = self.think
+        return payload
+
+    def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
+        started = time.perf_counter()
+        url = f"{self.base_url}/api/chat"
+        try:
+            with httpx.Client(timeout=self._timeout()) as client:
+                response = client.post(url, json=self._payload(messages, include_think=True))
+                if response.status_code == 400 and "think" in response.text.lower():
+                    response = client.post(url, json=self._payload(messages, include_think=False))
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Erreur réseau vers {url} : {exc}") from exc
+
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        if response.status_code >= 400:
+            raise LLMError(f"Ollama HTTP {response.status_code} : {response.text[:400]}")
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMError(f"Réponse Ollama non JSON : {response.text[:300]}") from exc
+
+        message = data.get("message") or {}
+        content = (message.get("content") or "").strip()
+        thinking = (message.get("thinking") or "").strip()
+        done_reason = data.get("done_reason")
+        if not content:
+            raise LLMError(
+                f"Réponse vide du modèle (done_reason={done_reason}, eval_count={data.get('eval_count')}). "
+                "Le budget de tokens est peut-être épuisé par le raisonnement."
+            )
+        return LLMResponse(
+            content=content,
+            thinking=thinking,
+            latency_ms=latency_ms,
+            eval_count=int(data.get("eval_count") or 0),
+            prompt_eval_count=int(data.get("prompt_eval_count") or 0),
+            done_reason=done_reason,
+            model=str(data.get("model") or self.model),
+            raw=data,
+        )
+
+    def health(self, timeout: float = 6.0) -> dict[str, Any]:
+        url = f"{self.base_url}/api/tags"
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.get(url)
+                response.raise_for_status()
+                data = response.json()
+            models = [str(item.get("name") or item.get("model") or "") for item in data.get("models", [])]
+            available = self.model in models or f"{self.model}:latest" in models or any(
+                m.split(":")[0] == self.model.split(":")[0] for m in models
+            )
+            return {
+                "online": True,
+                "model_available": available,
+                "models": models,
+                "error": None,
+                "provider": self.provider,
+            }
+        except Exception as exc:
+            return {
+                "online": False,
+                "model_available": False,
+                "models": [],
+                "error": str(exc),
+                "provider": self.provider,
+            }
+
+
+def _extract_models_openai(data: Any) -> list[str]:
+    models: list[str] = []
+    if isinstance(data, dict):
+        for item in data.get("data") or []:
+            if isinstance(item, dict):
+                value = item.get("id") or item.get("name")
+                if value:
+                    models.append(str(value))
+    return models
+
+
+def _model_matches(models: list[str], model: str, provider: str = "") -> bool:
+    if not models:
+        return True
+    wanted = model.strip()
+    for candidate in models:
+        if candidate == wanted:
+            return True
+        if provider == "openrouter" and candidate.endswith("/" + wanted):
+            return True
+        if candidate.split(":")[0] == wanted.split(":")[0]:
+            return True
+    return False
+
+
+class OpenAICompatibleClient(BaseLLMClient):
+    provider = "openai"
+
+    def __init__(self, *args: Any, provider: str = "openai", **kwargs: Any) -> None:
+        self.provider = provider
+        super().__init__(*args, **kwargs)
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    def _post(self, client: httpx.Client, messages: list[dict[str, str]], use_response_format: bool) -> httpx.Response:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.num_predict,
+        }
+        if use_response_format:
+            payload["response_format"] = {"type": "json_object"}
+        return client.post(f"{self.base_url}/chat/completions", headers=self._headers(), json=payload)
+
+    def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
+        self._require_key()
+        started = time.perf_counter()
+        url = f"{self.base_url}/chat/completions"
+        try:
+            with httpx.Client(timeout=self._timeout()) as client:
+                response = self._post(client, messages, use_response_format=True)
+                if response.status_code == 400 and any(
+                    token in response.text.lower() for token in ("response_format", "json_object", "json mode")
+                ):
+                    response = self._post(client, messages, use_response_format=False)
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Erreur réseau vers {url} : {exc}") from exc
+
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        if response.status_code in (401, 403):
+            raise self._auth_error(response)
+        if response.status_code >= 400:
+            raise LLMError(f"{self.label} HTTP {response.status_code} : {response.text[:500]}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMError(f"Réponse {self.label} non JSON : {response.text[:300]}") from exc
+
+        choices = data.get("choices") or []
+        if not choices:
+            error = data.get("error") or data
+            raise LLMError(f"{self.label} n'a renvoyé aucun choix : {str(error)[:400]}")
+        choice = choices[0] or {}
+        message = choice.get("message") or {}
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+        content = (content or "").strip()
+        thinking = str(message.get("reasoning_content") or message.get("reasoning") or "").strip()
+        if not content:
+            raise LLMError(
+                f"Réponse vide de {self.label} (finish_reason={choice.get('finish_reason')}). "
+                "Le budget de tokens est peut-être épuisé par le raisonnement."
+            )
+        usage = data.get("usage") or {}
+        prompt_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        return LLMResponse(
+            content=content,
+            thinking=thinking,
+            latency_ms=latency_ms,
+            eval_count=completion_tokens,
+            prompt_eval_count=prompt_tokens,
+            done_reason=str(choice.get("finish_reason") or ""),
+            model=str(data.get("model") or self.model),
+            raw=data,
+        )
+
+    def health(self, timeout: float = 6.0) -> dict[str, Any]:
+        if self.requires_key and not self._api_key:
+            return {
+                "online": False,
+                "model_available": False,
+                "models": [],
+                "error": f"Clé API manquante pour {self.label}.",
+                "provider": self.provider,
+                "key_required": True,
+            }
+        url = f"{self.base_url}/models"
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.get(url, headers=self._headers())
+            if response.status_code in (401, 403):
+                return {
+                    "online": True,
+                    "model_available": False,
+                    "models": [],
+                    "error": f"Clé API refusée (HTTP {response.status_code}).",
+                    "provider": self.provider,
+                }
+            if response.status_code >= 400:
+                return {
+                    "online": False,
+                    "model_available": False,
+                    "models": [],
+                    "error": f"HTTP {response.status_code} : {response.text[:200]}",
+                    "provider": self.provider,
+                }
+            models = _extract_models_openai(response.json())
+            return {
+                "online": True,
+                "model_available": _model_matches(models, self.model, self.provider),
+                "models": models[:80],
+                "error": None,
+                "provider": self.provider,
+            }
+        except Exception as exc:
+            return {
+                "online": False,
+                "model_available": False,
+                "models": [],
+                "error": str(exc),
+                "provider": self.provider,
+            }
+
+
+class AnthropicClient(BaseLLMClient):
+    provider = "anthropic"
+
+    ANTHROPIC_VERSION = "2023-06-01"
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json", "anthropic-version": self.ANTHROPIC_VERSION}
+        if self._api_key:
+            headers["x-api-key"] = self._api_key
+        return headers
+
+    def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
+        self._require_key()
+        started = time.perf_counter()
+        url = f"{self.base_url}/messages"
+        system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
+        conversation = [
+            {"role": m.get("role", "user"), "content": m.get("content", "")}
+            for m in messages
+            if m.get("role") in ("user", "assistant")
+        ]
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": self.num_predict,
+            "temperature": self.temperature,
+            "messages": conversation,
+        }
+        if system_parts:
+            payload["system"] = "\n\n".join(system_parts)
+        try:
+            with httpx.Client(timeout=self._timeout()) as client:
+                response = client.post(url, headers=self._headers(), json=payload)
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Erreur réseau vers {url} : {exc}") from exc
+
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        if response.status_code in (401, 403):
+            raise self._auth_error(response)
+        if response.status_code >= 400:
+            raise LLMError(f"{self.label} HTTP {response.status_code} : {response.text[:500]}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMError(f"Réponse {self.label} non JSON : {response.text[:300]}") from exc
+
+        text_parts: list[str] = []
+        thinking_parts: list[str] = []
+        for block in data.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text":
+                text_parts.append(str(block.get("text") or ""))
+            elif block.get("type") in ("thinking", "reasoning"):
+                thinking_parts.append(str(block.get("thinking") or block.get("text") or ""))
+        content = "".join(text_parts).strip()
+        if not content:
+            raise LLMError(
+                f"Réponse vide de {self.label} (stop_reason={data.get('stop_reason')}). "
+                "Le budget de tokens est peut-être épuisé par le raisonnement."
+            )
+        usage = data.get("usage") or {}
+        return LLMResponse(
+            content=content,
+            thinking="".join(thinking_parts).strip(),
+            latency_ms=latency_ms,
+            eval_count=int(usage.get("output_tokens") or 0),
+            prompt_eval_count=int(usage.get("input_tokens") or 0),
+            done_reason=str(data.get("stop_reason") or ""),
+            model=str(data.get("model") or self.model),
+            raw=data,
+        )
+
+    def health(self, timeout: float = 6.0) -> dict[str, Any]:
+        if self.requires_key and not self._api_key:
+            return {
+                "online": False,
+                "model_available": False,
+                "models": [],
+                "error": f"Clé API manquante pour {self.label}.",
+                "provider": self.provider,
+                "key_required": True,
+            }
+        url = f"{self.base_url}/models"
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.get(url, headers=self._headers())
+            if response.status_code in (401, 403):
+                return {
+                    "online": True,
+                    "model_available": False,
+                    "models": [],
+                    "error": f"Clé API refusée (HTTP {response.status_code}).",
+                    "provider": self.provider,
+                }
+            if response.status_code >= 400:
+                return {
+                    "online": False,
+                    "model_available": False,
+                    "models": [],
+                    "error": f"HTTP {response.status_code} : {response.text[:200]}",
+                    "provider": self.provider,
+                }
+            models = _extract_models_openai(response.json())
+            return {
+                "online": True,
+                "model_available": _model_matches(models, self.model, self.provider),
+                "models": models[:80],
+                "error": None,
+                "provider": self.provider,
+            }
+        except Exception as exc:
+            return {
+                "online": False,
+                "model_available": False,
+                "models": [],
+                "error": str(exc),
+                "provider": self.provider,
+            }
+
+
+class GeminiClient(BaseLLMClient):
+    provider = "google"
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["x-goog-api-key"] = self._api_key
+        return headers
+
+    def _post(self, client: httpx.Client, payload: dict[str, Any]) -> httpx.Response:
+        model_path = self.model.strip()
+        if model_path.startswith("models/"):
+            model_path = model_path[len("models/"):]
+        url = f"{self.base_url}/models/{model_path}:generateContent"
+        return client.post(url, headers=self._headers(), json=payload)
+
+    def chat(self, messages: list[dict[str, str]]) -> LLMResponse:
+        self._require_key()
+        started = time.perf_counter()
+        system_parts = [m.get("content", "") for m in messages if m.get("role") == "system"]
+        contents = [
+            {
+                "role": "user" if m.get("role") == "user" else "model",
+                "parts": [{"text": m.get("content", "")}],
+            }
+            for m in messages
+            if m.get("role") in ("user", "assistant")
+        ]
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "generationConfig": {
+                "temperature": self.temperature,
+                "maxOutputTokens": self.num_predict,
+                "responseMimeType": "application/json",
+            },
+        }
+        if system_parts:
+            payload["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+        model_path = self.model.strip()
+        if model_path.startswith("models/"):
+            model_path = model_path[len("models/"):]
+        url = f"{self.base_url}/models/{model_path}:generateContent"
+        try:
+            with httpx.Client(timeout=self._timeout()) as client:
+                response = self._post(client, payload)
+                if response.status_code == 400 and "responsemimetype" in response.text.lower():
+                    payload["generationConfig"].pop("responseMimeType", None)
+                    response = self._post(client, payload)
+        except httpx.TimeoutException as exc:
+            raise LLMError(f"Délai dépassé ({self.timeout:.0f} s) en appelant {url}") from exc
+        except httpx.HTTPError as exc:
+            raise LLMError(f"Erreur réseau vers {url} : {exc}") from exc
+
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        if response.status_code in (401, 403):
+            raise self._auth_error(response)
+        if response.status_code >= 400:
+            raise LLMError(f"{self.label} HTTP {response.status_code} : {response.text[:500]}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMError(f"Réponse {self.label} non JSON : {response.text[:300]}") from exc
+
+        candidates = data.get("candidates") or []
+        if not candidates:
+            feedback = data.get("promptFeedback") or {}
+            raise LLMError(f"{self.label} n'a renvoyé aucun candidat : {str(feedback or data)[:400]}")
+        parts = (((candidates[0] or {}).get("content") or {}).get("parts") or [])
+        text_parts: list[str] = []
+        thinking_parts: list[str] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            text = str(part.get("text") or "")
+            if part.get("thought"):
+                thinking_parts.append(text)
+            else:
+                text_parts.append(text)
+        content = "".join(text_parts).strip()
+        if not content:
+            raise LLMError(
+                f"Réponse vide de {self.label} (finishReason={candidates[0].get('finishReason')}). "
+                "Le budget de tokens est peut-être épuisé par le raisonnement."
+            )
+        usage = data.get("usageMetadata") or {}
+        return LLMResponse(
+            content=content,
+            thinking="".join(thinking_parts).strip(),
+            latency_ms=latency_ms,
+            eval_count=int(usage.get("candidatesTokenCount") or 0),
+            prompt_eval_count=int(usage.get("promptTokenCount") or 0),
+            done_reason=str(candidates[0].get("finishReason") or ""),
+            model=str(data.get("modelVersion") or self.model),
+            raw=data,
+        )
+
+    def health(self, timeout: float = 6.0) -> dict[str, Any]:
+        if self.requires_key and not self._api_key:
+            return {
+                "online": False,
+                "model_available": False,
+                "models": [],
+                "error": f"Clé API manquante pour {self.label}.",
+                "provider": self.provider,
+                "key_required": True,
+            }
+        url = f"{self.base_url}/models"
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.get(url, headers=self._headers())
+            if response.status_code in (401, 403):
+                return {
+                    "online": True,
+                    "model_available": False,
+                    "models": [],
+                    "error": f"Clé API refusée (HTTP {response.status_code}).",
+                    "provider": self.provider,
+                }
+            if response.status_code >= 400:
+                return {
+                    "online": False,
+                    "model_available": False,
+                    "models": [],
+                    "error": f"HTTP {response.status_code} : {response.text[:200]}",
+                    "provider": self.provider,
+                }
+            models = []
+            for item in response.json().get("models") or []:
+                name = str(item.get("name") or "")
+                if name.startswith("models/"):
+                    name = name[len("models/"):]
+                if name:
+                    models.append(name)
+            return {
+                "online": True,
+                "model_available": _model_matches(models, self.model.strip().removeprefix("models/"), self.provider),
+                "models": models[:80],
+                "error": None,
+                "provider": self.provider,
+            }
+        except Exception as exc:
+            return {
+                "online": False,
+                "model_available": False,
+                "models": [],
+                "error": str(exc),
+                "provider": self.provider,
+            }
+
+
+def build_llm_client(llm_cfg: dict[str, Any] | None, api_key: str | None = None) -> BaseLLMClient:
+    cfg = llm_cfg or {}
+    provider = normalize_provider(cfg.get("provider", "ollama"))
+    info = get_provider(provider)
+    base_url = str(cfg.get("base_url") or info["default_base_url"]).rstrip("/")
+    model = str(cfg.get("model") or info["default_model"])
+    if api_key is None:
+        key = get_api_key(provider) or ""
+    else:
+        key = str(api_key or "")
+    common: dict[str, Any] = {
+        "base_url": base_url,
+        "model": model,
+        "api_key": key,
+        "temperature": float(cfg.get("temperature", 0.65)),
+        "timeout": float(cfg.get("timeout_seconds", 240)),
+        "num_predict": int(cfg.get("num_predict", 2400)),
+        "num_ctx": int(cfg.get("num_ctx", 8192)),
+        "think": bool(cfg.get("think", False)),
+        "requires_key": bool(info["requires_key"]),
+        "label": str(info["label"]),
+    }
+    style = info["api_style"]
+    if style == "ollama":
+        return OllamaClient(**common)
+    if style == "anthropic":
+        return AnthropicClient(**common)
+    if style == "gemini":
+        return GeminiClient(**common)
+    return OpenAICompatibleClient(provider=provider, **common)
+
+
+# Alias de compatibilité pour les imports existants.
+LLMClient = OllamaClient

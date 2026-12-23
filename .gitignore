@@ -1,0 +1,40 @@
+﻿# Secrets & local configuration only (never commit API keys)
+.env
+.env.*
+*.env
+!.env.example
+.fab-sim/
+secrets/
+config.local.yaml
+*.key
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data & harvest artifacts (kept locally / archived separately)
+fab_sim.db
+fab_sim.db-*
+*.sqlite
+*.sqlite3
+protocol_history.json
+marathon_last.json
+analyse_comparative.md
+rapport_autopsie.md
+benchmarks/
+rapports/
+technical_report.md
+.server.pid
+
+# Node / IDE / OS
+node_modules/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

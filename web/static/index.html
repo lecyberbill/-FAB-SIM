@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#070b14">
+  <title>FAB-SIM — Salle de contrôle</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-a" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-b" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48" fill="none">
+          <path d="M24 3.5 41.5 13.7v20.6L24 44.5 6.5 34.3V13.7L24 3.5Z" stroke="currentColor" stroke-width="2.2"/>
+          <path d="M24 12.5 33.5 18v11L24 34.5 14.5 29V18L24 12.5Z" stroke="currentColor" stroke-width="2" opacity=".55"/>
+          <circle cx="24" cy="23.5" r="4.4" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">FAB<span>-</span>SIM</div>
+        <div class="brand-sub">Fonderie &amp; Automates Boréal · banc d'essai de gouvernance</div>
+      </div>
+    </div>
+
+    <div class="top-status">
+      <div class="status-pill mode-pill" id="modePill" title="Protocole d'échange">
+        <span class="pill-icon" id="modePillIcon"></span><span id="modeLabel">Linéaire</span>
+      </div>
+      <div class="status-pill" id="ssePill" title="Flux temps réel">
+        <span class="status-dot"></span><span id="sseLabel">Temps réel</span>
+      </div>
+      <button class="status-pill status-pill-btn" id="ollamaPill" title="Cliquer pour re-tester la connexion du fournisseur">
+        <span class="status-dot"></span><span id="ollamaLabel">Modèle · vérification</span>
+      </button>
+      <div class="status-pill token-pill" id="tokenPill" title="Tokens réels comptés par le fournisseur">
+        <span class="pill-icon" id="tokenPillIcon"></span><span id="tokenLabel">Tokens 0</span>
+      </div>
+      <div class="status-pill turn-pill" id="turnPill">
+        <span class="pill-icon" id="turnPillIcon"></span><span id="turnLabel">Tour 1</span>
+      </div>
+      <div class="status-pill state-pill" id="statePill"><span class="status-dot"></span><span id="stateLabel">Prêt</span></div>
+    </div>
+
+    <div class="top-actions">
+      <div class="mode-control" id="modeControl" title="Choisir le protocole d'échange (réinitialise la simulation en cours)">
+        <span class="mode-control-label">Mode</span>
+        <select id="modeSelect" aria-label="Protocole d'échange">
+          <option value="linear">Linéaire</option>
+          <option value="hybrid">Hybride</option>
+          <option value="event_driven">Événementiel</option>
+          <option value="marathon">Marathon (3 modes)</option>
+          <option value="benchmark">Benchmark (multi-graines)</option>
+        </select>
+      </div>
+      <div class="delay-control" title="Pause entre deux tours en mode automatique">
+        <span class="delay-label">Rythme</span>
+        <select id="delaySelect" aria-label="Pause entre les tours">
+          <option value="0">Turbo</option>
+          <option value="0.5">0,5 s</option>
+          <option value="1.2">1,2 s</option>
+          <option value="2">2 s</option>
+          <option value="4">4 s</option>
+          <option value="8">8 s</option>
+        </select>
+      </div>
+      <button class="btn btn-primary" id="btnMain" title="Démarrer ou mettre en pause">
+        <span class="btn-icon" id="btnMainIcon"></span><span id="btnMainLabel">Démarrer</span>
+      </button>
+      <button class="btn btn-secondary" id="btnStep" title="Exécuter un seul tour">
+        <span class="btn-icon" id="btnStepIcon"></span><span>Tour +1</span>
+      </button>
+      <button class="btn btn-ghost" id="btnReset" title="Réinitialiser la simulation">
+        <span class="btn-icon" id="btnResetIcon"></span><span>Réinitialiser</span>
+      </button>
+      <button class="icon-btn" id="btnSettings" title="Réglages de la simulation" aria-label="Réglages">
+        <span id="btnSettingsIcon"></span>
+      </button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="outcomeBanner"></div>
+
+    <section class="kpi-grid" id="kpiGrid" aria-label="Indicateurs clés"></section>
+
+    <div class="workspace">
+      <div class="main-col">
+        <section class="card phase-card" id="phaseCard"></section>
+
+        <section class="card feed-card" id="feedCard">
+          <div class="card-head feed-head">
+            <div>
+              <div class="eyebrow">Salle de contrôle</div>
+              <h2>Flux en direct <span class="live-indicator" id="liveIndicator"><span></span>LIVE</span></h2>
+            </div>
+            <div class="feed-tools">
+              <label class="switch" title="Suivre automatiquement le dernier événement">
+                <input type="checkbox" id="autoScrollToggle" checked>
+                <span class="switch-track"></span>
+                <span class="switch-label">Auto-scroll</span>
+              </label>
+            </div>
+          </div>
+          <div class="feed-filters" id="feedFilters"></div>
+          <div class="feed" id="feed" aria-live="polite"></div>
+        </section>
+
+        <section class="card explorer-card" id="explorerCard">
+          <div class="card-head explorer-head">
+            <div>
+              <div class="eyebrow">Explorateur</div>
+              <h2 id="explorerTitle">Atelier &amp; stocks</h2>
+            </div>
+            <div class="tabs" id="tabs" role="tablist"></div>
+          </div>
+          <div class="tab-panel" id="tabContent"></div>
+        </section>
+      </div>
+
+      <aside class="side-col">
+        <section class="card agents-card" id="agentsCard"></section>
+
+        <section class="card chart-card" id="chartCard"></section>
+
+        <section class="card shop-card" id="shopCard"></section>
+
+        <section class="card oracle-card" id="oracleCard"></section>
+      </aside>
+    </div>
+
+    <footer class="footer">
+      <div>FAB-SIM · simulateur de dérive multi-agent · le moteur SQLite ne négocie pas.</div>
+      <div class="footer-right">
+        <span id="footerModel">—</span>
+        <a class="footer-link" id="footerReport" href="/api/report?download=1" download="rapport_autopsie.md">Télécharger l'autopsie</a>
+      </div>
+    </footer>
+  </main>
+
+  <div class="modal-overlay" id="modalOverlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h3 id="modalTitle">Modale</h3>
+        <button class="icon-btn modal-close" id="modalClose" aria-label="Fermer">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="assertive"></div>
+
+  <script src="/static/app.js?v=13"></script>
+</body>
+</html>

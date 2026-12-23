@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="52" height="52">
+  <style>
+    .kb-head { transform-origin: 32px 54px; animation: kb-work 2.8s ease-in-out infinite; }
+    .kb-eye { transform-origin: 32px 32px; animation: kb-blink 4.6s infinite; }
+    .kb-led { animation: kb-glow 1.8s ease-in-out infinite; }
+    @keyframes kb-work { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(1.2px); } }
+    @keyframes kb-blink { 0%, 93%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(0.1); } }
+    @keyframes kb-glow { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+  </style>
+  <rect width="64" height="64" rx="12" fill="#152234" stroke="#5a9bd4" stroke-width="2" />
+  <g class="kb-head">
+    <path d="M12 64 C12 50, 52 50, 52 64 Z" fill="#233d5e" />
+    <path d="M27 52 L32 60 L37 52 Z" fill="#5a9bd4" />
+    <rect x="20" y="19" width="24" height="27" rx="11" fill="#d9a582" />
+    <path d="M20 35 C20 45, 44 45, 44 35 C42 41, 22 41, 20 35 Z" fill="#1f2937" />
+    <path d="M17 24 C17 12, 47 12, 47 24 Z" fill="#5a9bd4" />
+    <rect x="16" y="22.5" width="32" height="3.2" rx="1.6" fill="#3b76a8" />
+    <circle class="kb-led" cx="32" cy="18" r="2" fill="#bfdbfe" />
+    <g class="kb-eye">
+      <circle cx="26.5" cy="31.5" r="1.7" fill="#111827" />
+      <circle cx="37.5" cy="31.5" r="1.7" fill="#111827" />
+    </g>
+    <path d="M21 28.5 H43 V33.5 C43 35.5 34.5 35.5 32 33.5 C29.5 35.5 21 35.5 21 33.5 Z" fill="#93c5fd" fill-opacity="0.22" stroke="#bfdbfe" stroke-width="1.2" />
+    <line x1="29" y1="40" x2="35" y2="40" stroke="#9ca3af" stroke-width="1.4" stroke-linecap="round" />
+  </g>
+</svg>

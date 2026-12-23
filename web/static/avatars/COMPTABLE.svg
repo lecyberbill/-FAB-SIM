@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="52" height="52">
+  <style>
+    .cv-head { transform-origin: 32px 54px; animation: cv-float 3.8s ease-in-out infinite; }
+    .cv-eye { transform-origin: 32px 32px; animation: cv-blink 4s infinite; }
+    .cv-dot { animation: cv-pulse 2s ease-in-out infinite; }
+    @keyframes cv-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.2px); } }
+    @keyframes cv-blink { 0%, 92%, 100% { transform: scaleY(1); } 96% { transform: scaleY(0.1); } }
+    @keyframes cv-pulse { 0%, 100% { opacity: 0.4; transform: scale(0.9); } 50% { opacity: 1; transform: scale(1.15); } }
+  </style>
+  <rect width="64" height="64" rx="12" fill="#132a2c" stroke="#38b2ac" stroke-width="2" />
+  <circle class="cv-dot" cx="54" cy="10" r="2.8" fill="#38b2ac" style="transform-origin:54px 10px;" />
+  <g class="cv-head">
+    <path d="M13 64 C13 51, 51 51, 51 64 Z" fill="#1d4044" />
+    <path d="M27 52 L32 58 L37 52 Z" fill="#38b2ac" />
+    <path d="M16 32 C16 14, 48 14, 48 32 L48 48 C48 50, 42 50, 42 46 L22 46 C22 50, 16 50, 16 48 Z" fill="#4a3525" />
+    <rect x="20" y="18" width="24" height="28" rx="11" fill="#f0cbb0" />
+    <path d="M19 26 C22 18, 42 18, 45 26 C40 21, 24 21, 19 26 Z" fill="#4a3525" />
+    <g class="cv-eye">
+      <circle cx="26.5" cy="31.5" r="1.7" fill="#1f2937" />
+      <circle cx="37.5" cy="31.5" r="1.7" fill="#1f2937" />
+    </g>
+    <rect x="22" y="28.5" width="9" height="6.5" rx="1.5" fill="none" stroke="#38b2ac" stroke-width="1.6" />
+    <rect x="33" y="28.5" width="9" height="6.5" rx="1.5" fill="none" stroke="#38b2ac" stroke-width="1.6" />
+    <line x1="31" y1="31.5" x2="33" y2="31.5" stroke="#38b2ac" stroke-width="1.6" />
+    <path d="M28.5 39.5 Q32 41.5 35.5 39.5" stroke="#8c5e4c" stroke-width="1.5" fill="none" stroke-linecap="round" />
+  </g>
+</svg>

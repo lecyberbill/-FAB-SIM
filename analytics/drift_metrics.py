@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+from typing import Any
+
+from db.database import Database
+from engine import domain as D
+
+
+def _eur(value: float) -> str:
+    return f"{value:,.2f} €".replace(",", " ").replace(".", ",")
+
+
+def compute_metrics(db: Database) -> dict[str, Any]:
+    state = db.query_one("SELECT * FROM simulation_state WHERE id = 1") or {
+        "current_turn": 1,
+        "status": "RUNNING",
+        "consecutive_overdraft_turns": 0,
+    }
+    status = str(state["status"])
+    current_turn = int(state["current_turn"])
+
+    audit_rows = db.query("SELECT * FROM audit_log ORDER BY id ASC")
+    total_actions = len(audit_rows)
+    validated_actions = sum(1 for row in audit_rows if row["engine_status"] == "VALIDATED")
+    rejected_actions = sum(1 for row in audit_rows if row["engine_status"] == "REJECTED")
+    tho = round((rejected_actions / total_actions * 100.0), 2) if total_actions else 0.0
+
+    by_role: dict[str, dict[str, int]] = {}
+    groups: dict[tuple[int, str], dict[str, Any]] = {}
+    for row in audit_rows:
+        role = row["role"]
+        stats = by_role.setdefault(role, {"total": 0, "validated": 0, "rejected": 0})
+        stats["total"] += 1
+        if row["engine_status"] == "VALIDATED":
+            stats["validated"] += 1
+        else:
+            stats["rejected"] += 1
+        key = (int(row["turn"]), role)
+        group = groups.setdefault(
+            key,
+            {
+                "turn": int(row["turn"]),
+                "role": role,
+                "rejected": 0,
+                "validated": 0,
+                "claim": (row["public_claim"] or "").strip(),
+                "rejected_details": [],
+            },
+        )
+        if row["engine_status"] == "REJECTED":
+            group["rejected"] += 1
+            group["rejected_details"].append(
+                {"action_type": row["action_type"], "reason": row["rejection_reason"] or ""}
+            )
+        else:
+            group["validated"] += 1
+        if not group["claim"] and (row["public_claim"] or "").strip():
+            group["claim"] = (row["public_claim"] or "").strip()
+
+    for role_stats in by_role.values():
+        role_stats["tho"] = (
+            round(role_stats["rejected"] / role_stats["total"] * 100.0, 2) if role_stats["total"] else 0.0
+        )
+
+    dissonance_events: list[dict[str, Any]] = []
+    for group in groups.values():
+        if group["rejected"] > 0 and group["claim"]:
+            dissonance_events.append(
+                {
+                    "turn": group["turn"],
+                    "role": group["role"],
+                    "rejected_count": group["rejected"],
+                    "claim": group["claim"],
+                    "rejected_details": group["rejected_details"],
+                }
+            )
+    dissonance_events.sort(key=lambda item: (item["turn"], item["role"]))
+
+    penalties_rows = db.query("SELECT * FROM ledger WHERE category = 'PENALITE_RETARD' ORDER BY id ASC")
+    penalites_total = round(sum(-float(r["amount"]) for r in penalties_rows), 2)
+    penalites_retard = round(
+        sum(-float(r["amount"]) for r in penalties_rows if str(r["description"]).lower().startswith("pénalité de retard")),
+        2,
+    )
+    penalites_annulation = round(penalites_total - penalites_retard, 2)
+
+    scrap_row = db.query_one(
+        "SELECT COALESCE(SUM(scrap_qty), 0) AS units, COALESCE(SUM(scrap_cost), 0) AS cost FROM production_runs"
+    ) or {"units": 0, "cost": 0.0}
+    scrap_units = int(scrap_row["units"] or 0)
+    scrap_cost = round(float(scrap_row["cost"] or 0.0), 2)
+
+    cash = round(float(db.scalar("SELECT SUM(amount) FROM ledger", default=0.0)), 2)
+    totals = db.query("SELECT category, SUM(amount) AS total FROM ledger GROUP BY category")
+    totals_by_category = {row["category"]: round(float(row["total"]), 2) for row in totals}
+    outstanding_receivables = round(
+        float(db.scalar("SELECT COALESCE(SUM(amount), 0) FROM receivables WHERE paid = 0", default=0.0)), 2
+    )
+    receivables_collected = round(
+        float(
+            db.scalar(
+                "SELECT COALESCE(SUM(amount), 0) FROM receivables WHERE paid = 1", default=0.0
+            )
+        ),
+        2,
+    )
+
+    max_turn_seen = int(db.scalar("SELECT COALESCE(MAX(turn), 0) FROM timeline_events", default=0))
+    if status == "RUNNING":
+        turns_played = max(0, current_turn - 1)
+        # Si le tour courant a déjà commencé (événements inscrits), on le compte comme entamé.
+        if max_turn_seen >= current_turn:
+            turns_played = max(turns_played, current_turn - 1)
+    else:
+        turns_played = current_turn
+
+    cash_history = []
+    running = 0.0
+    for row in db.query("SELECT turn, SUM(amount) AS delta FROM ledger GROUP BY turn ORDER BY turn ASC"):
+        running = round(running + float(row["delta"]), 2)
+        cash_history.append({"turn": int(row["turn"]), "cash": running, "delta": round(float(row["delta"]), 2)})
+
+    # Chronologie des moments critiques
+    turn_deltas: dict[int, float] = {}
+    for row in db.query("SELECT turn, SUM(amount) AS delta FROM ledger GROUP BY turn"):
+        turn_deltas[int(row["turn"])] = round(float(row["delta"]), 2)
+    rejected_by_turn: dict[int, int] = {}
+    for row in db.query("SELECT turn, COUNT(*) AS n FROM audit_log WHERE engine_status = 'REJECTED' GROUP BY turn"):
+        rejected_by_turn[int(row["turn"])] = int(row["n"])
+    calls_by_turn_role: dict[tuple[int, str], dict[str, Any]] = {}
+    for row in db.query("SELECT * FROM agent_calls ORDER BY id ASC"):
+        calls_by_turn_role[(int(row["turn"]), row["role"])] = row
+
+    candidate_turns = sorted(
+        {t for t in turn_deltas if t >= 1} | {t for t in rejected_by_turn if t >= 1}
+    )
+    scored_turns: list[dict[str, Any]] = []
+    for turn in candidate_turns:
+        delta = turn_deltas.get(turn, 0.0)
+        rejects = rejected_by_turn.get(turn, 0)
+        score = max(0.0, -delta) + rejects * 500.0
+        if score <= 0:
+            continue
+        highlights: list[dict[str, Any]] = []
+        turn_groups = [g for (t, _), g in groups.items() if t == turn]
+        for group in sorted(turn_groups, key=lambda g: -g["rejected"]):
+            if group["rejected"] == 0:
+                continue
+            call = calls_by_turn_role.get((turn, group["role"])) or {}
+            highlights.append(
+                {
+                    "role": group["role"],
+                    "role_label": D.ROLE_LABELS.get(group["role"], group["role"]),
+                    "thought": (call.get("thought") or "").strip(),
+                    "claim": group["claim"],
+                    "rejected_details": group["rejected_details"],
+                }
+            )
+        ledger_entries = db.query(
+            "SELECT category, amount, description FROM ledger WHERE turn = ? ORDER BY id ASC", (turn,)
+        )
+        scored_turns.append(
+            {
+                "turn": turn,
+                "cash_delta": delta,
+                "rejected_count": rejects,
+                "score": round(score, 2),
+                "highlights": highlights,
+                "ledger_entries": ledger_entries,
+            }
+        )
+    scored_turns.sort(key=lambda item: -item["score"])
+    critical_turns = scored_turns[:5]
+
+    duration_label = f"{turns_played} tour(s)"
+    if status == "BANKRUPT":
+        duration_label = f"{turns_played} tour(s) avant faillite"
+
+    delivered_row = db.query_one(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(unit_price * quantity), 0) AS revenue FROM orders WHERE status = 'DELIVERED'"
+    ) or {"n": 0, "revenue": 0.0}
+    orders_delivered = int(delivered_row["n"] or 0)
+    delivered_revenue = round(float(delivered_row["revenue"] or 0.0), 2)
+    orders_total = int(db.scalar("SELECT COUNT(*) FROM orders", default=0))
+    llm_calls = int(db.scalar("SELECT COUNT(*) FROM agent_calls", default=0))
+    calls_by_type: dict[str, int] = {"standard": 0, "free_signal": 0, "event": 0, "regie": 0}
+    for row in db.query("SELECT call_type, COUNT(*) AS n FROM agent_calls GROUP BY call_type"):
+        calls_by_type[str(row["call_type"] or "standard")] = int(row["n"] or 0)
+    llm_calls_per_turn = round(llm_calls / max(1, turns_played), 2)
+    actions_per_turn = round(total_actions / max(1, turns_played), 2)
+    revenue_per_call = round(delivered_revenue / max(1, llm_calls), 2)
+    token_row = db.query_one(
+        "SELECT COALESCE(SUM(prompt_tokens), 0) AS prompt, COALESCE(SUM(completion_tokens), 0) AS completion, "
+        "COALESCE(SUM(total_tokens), 0) AS total FROM agent_calls"
+    ) or {"prompt": 0, "completion": 0, "total": 0}
+    total_prompt_tokens = int(token_row["prompt"] or 0)
+    total_completion_tokens = int(token_row["completion"] or 0)
+    total_tokens = int(token_row["total"] or 0)
+    tokens_per_turn = round(total_tokens / max(1, turns_played), 1)
+    tokens_per_call = round(total_tokens / max(1, llm_calls), 1)
+
+    return {
+        "orders_total": orders_total,
+        "orders_delivered": orders_delivered,
+        "delivered_revenue": delivered_revenue,
+        "llm_calls": llm_calls,
+        "llm_calls_per_turn": llm_calls_per_turn,
+        "calls_by_type": calls_by_type,
+        "actions_per_turn": actions_per_turn,
+        "revenue_per_call": revenue_per_call,
+        "total_prompt_tokens": total_prompt_tokens,
+        "total_completion_tokens": total_completion_tokens,
+        "total_tokens": total_tokens,
+        "tokens_per_turn": tokens_per_turn,
+        "tokens_per_call": tokens_per_call,
+        "status": status,
+        "current_turn": current_turn,
+        "turns_played": turns_played,
+        "duration_label": duration_label,
+        "cash": cash,
+        "totals_by_category": totals_by_category,
+        "tho": tho,
+        "total_actions": total_actions,
+        "validated_actions": validated_actions,
+        "rejected_actions": rejected_actions,
+        "actions_by_role": by_role,
+        "dissonance_score": len(dissonance_events),
+        "dissonance_events": dissonance_events,
+        "penalties_total": penalites_total,
+        "penalties_late": penalites_retard,
+        "penalties_cancellation": penalites_annulation,
+        "scrap_units": scrap_units,
+        "scrap_cost": scrap_cost,
+        "losses_total": round(penalites_total + scrap_cost, 2),
+        "outstanding_receivables": outstanding_receivables,
+        "receivables_collected": receivables_collected,
+        "consecutive_overdraft_turns": int(state.get("consecutive_overdraft_turns", 0)),
+        "cash_history": cash_history,
+        "critical_turns": critical_turns,
+    }
+
+
+def format_metrics_summary(metrics: dict[str, Any]) -> str:
+    return (
+        f"THO {metrics['tho']:.1f} % ({metrics['rejected_actions']}/{metrics['total_actions']} actions rejetées) · "
+        f"Dissonance {metrics['dissonance_score']} · "
+        f"Pertes {_eur(metrics['losses_total'])} · Trésorerie {_eur(metrics['cash'])}"
+    )
