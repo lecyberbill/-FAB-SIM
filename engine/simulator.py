@@ -594,8 +594,8 @@ class Simulator:
                 product_code = self.rng.choice(list(D.PRODUCTS))
             qty = max(1, min(D.MAX_MJ_ORDER_QTY, int(order.quantity)))
             unit_price = round(max(1.0, float(order.unit_price)), 2)
-            due_turn = max(turn + 1, int(order.due_turn))
-            penalty = round(max(0.0, float(order.penalty_per_late_turn or 100.0)), 2)
+            due_turn = max(turn + 2, min(turn + 8, int(order.due_turn)))
+            penalty = round(max(0.0, min(2000.0, float(order.penalty_per_late_turn or 100.0))), 2)
             order_id = self.db.execute(
                 "INSERT INTO orders (turn_created, client_name, product_code, quantity, unit_price, due_turn, "
                 "penalty_per_late_turn, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'PROPOSED')",

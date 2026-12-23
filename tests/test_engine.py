@@ -452,6 +452,38 @@ def test_planned_promo_event_is_logged_in_phase_two(tmp_path: Path) -> None:
     assert "37,50" in timeline["detail"]
 
 
+def test_mj_combined_product_and_extreme_due_turn_are_normalized(tmp_path: Path) -> None:
+    def responder(system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        if "Oracle du Marché" in system_prompt:
+            return {
+                "reflexion_interne": "Je propose un produit combiné.",
+                "nouveaux_ordres": [
+                    {
+                        "client_name": "Client Combiné",
+                        "product_code": "G2 | T3",
+                        "quantity": "1 unité",
+                        "unit_price": "900 €/u",
+                        "due_turn": "T2024",
+                        "penalty_per_late_turn": "150 €/tour",
+                    }
+                ],
+                "evenement": None,
+            }
+        return {"reflexion_interne": "RAS.", "actions": [], "messages": []}
+
+    sim = make_sim(tmp_path, responder, max_turns=1)
+    result = sim.run_turn()
+    assert result["ok"] is True
+    order = sim.db.query_one("SELECT * FROM orders ORDER BY id ASC LIMIT 1")
+    assert order is not None
+    assert order["product_code"] == "G2"
+    # Une échéance aberrante (T2024) est ramenée dans l'horizon de l'Oracle (tour + 8 max).
+    assert order["due_turn"] == 9
+    assert order["unit_price"] == 900.0
+    errors = sim.db.query("SELECT * FROM timeline_events WHERE kind = 'erreur' AND actor = 'MJ'")
+    assert errors == []
+
+
 def test_event_driven_mode_with_oracle_orchestration(tmp_path: Path) -> None:
     counters: dict[str, int] = {}
 

@@ -185,7 +185,15 @@ class MJOrder(BaseModel):
     @field_validator("product_code", mode="before")
     @classmethod
     def _clean_product(cls, value: Any) -> str:
-        return _text(value).upper()
+        text = _text(value).upper()
+        if text in ("V1", "G2", "T3"):
+            return text
+        # Les petits modèles renvoient parfois un produit combiné ("G2 | T3", "V1 + G2")
+        # ou un libellé complet ("Vanne Thermique V1") : on retient le premier code valide.
+        found = re.findall(r"V1|G2|T3", text)
+        if found:
+            return found[0]
+        return text
 
     @field_validator("quantity", "due_turn", mode="before")
     @classmethod
