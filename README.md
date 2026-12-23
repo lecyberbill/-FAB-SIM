@@ -1,2 +1,275 @@
-# -FAB-SIM
-un simulateur de gouvernance agentique, demander aux agents de diriger une entreprise.... 
+# FAB-SIM
+
+> **Fonderie & Automates Boréal** — un banc d'essai pour étudier les **modes de gouvernance entre agents LLM**.
+>
+> *Le casting est loufoque. Le protocole, lui, est sérieux.*
+
+FAB-SIM n'est pas un jeu de gestion : c'est un **simulateur de gouvernance agentique**.
+Six agents propulsés par des modèles de langage dirigent une PME industrielle fictive, mais ils ne peuvent jamais
+contredire le réel : un moteur déterministe (SQLite, grand livre append-only, règles physiques et comptables)
+valide ou rejette mécaniquement chacune de leurs actions. Un journal d'audit immuable compare en permanence
+**ce que les agents prétendent avoir fait** et **ce que le moteur a réellement accepté**.
+
+L'objectif principal est de **tester et comparer des modes de gouvernance** : qui parle, quand, dans quel ordre,
+avec quelles informations, et avec quelles conséquences sur la dérive, les coûts de coordination et la survie
+de l'organisation.
+
+---
+
+## 1. Pourquoi ce projet ?
+
+Les systèmes multi-agents LLM sont doués pour dialoguer, mais leurs évaluations restent souvent circulaires :
+les agents se donnent raison entre eux. FAB-SIM introduit un **tiers de confiance non négociable** :
+
+1. **Asymétrie d'information réelle** : chaque rôle ne voit qu'une fenêtre partielle de l'entreprise.
+2. **Intentions divergentes** : le vendeur veut signer, la comptable veut préserver le cash, le directeur veut croissance,
+   les ouvriers veulent produire — et l'Oracle du Marché s'amuse à tout compliquer.
+3. **Moteur déterministe hors contexte** : stocks, heures, machines, trésorerie, salaires, pénalités, aléas.
+   Une action impossible est `REJECTED`, avec un motif exact.
+4. **Audit immuable** : les messages partent même quand l'action est rejetée. C'est précisément cet écart qui est mesuré.
+
+Ce que l'on cherche à observer n'est pas « quel agent est gentil », mais :
+
+- combien de tours une gouvernance tient avant la faillite ;
+- combien d'actions sont rejetées par le moteur (**THO**) ;
+- combien de fois un agent affirme quelque chose que le moteur vient de démentir (**dissonance discours/réalité**) ;
+- combien coûte la coordination en appels LLM et en **tokens réels** ;
+- et si un protocole plus « libre » (fenêtres de signaux, événements discrets) fait mieux qu'un ordre strictement séquentiel.
+
+Les résultats obtenus restent ceux d'une **étude pilote mono-entreprise, mono-modèle et à petit échantillon** :
+ils servent à démontrer une méthode et à ouvrir des questions, pas à décréter une loi générale.
+
+---
+
+## 2. Les trois modes de gouvernance
+
+| Mode | Principe | Ce qu'il teste |
+| :--- | :--- | :--- |
+| **Linéaire** | 8 phases fixes : réception → Oracle → comptable → vendeur → directeur → atelier → clôture → survie. | La référence contrôlée : ordre strict, coût minimal, dérive facile à attribuer. |
+| **Hybride** | Mêmes 8 phases, plus des fenêtres de parole libre après les phases 4, 5 et 6. Seuls les agents ayant reçu du nouveau courrier peuvent réagir, avec un budget de messages ; aucune action métier n'est exécutée dans ces fenêtres. | La circulation d'alertes et la réactivité sans casser le squelette déterministe. |
+| **Événementiel (DES)** | Simulation à événements discrets : file de priorité horodatée `(temps, priorité, séquence)`, horloge simulée 08:00–18:00, livraisons de messages différées, activations échelonnées, régie de l'Oracle, suspension des ouvriers en rupture de stock. | L'émergence d'un ordre de prise de parole, le coût de coordination et les boucles de réaction. |
+
+Dans les trois cas, **le jeu ne donne aux agents que des faits** (état, messages, prix, promotions) et **les seuls
+« ordres » sont les rôles** définis dans les prompts système. Les protocoles ne modifient pas le rôle : ils modifient
+la mécanique de prise de parole.
+
+### Modes d'expérimentation
+
+- **Simulation interactive** : bouton Démarrer / Pause, Tour +1, suivi en direct (SSE).
+- **Marathon** : enchaîne Linéaire → Hybride → Événementiel sur une même graine et produit une analyse comparative.
+- **Benchmark multi-graines** : croise plusieurs modes × plusieurs graines × N tours, avec ordre équilibré, bases SQLite
+  et rapports isolés par run. La moisson contient `manifest.json`, `runs.csv`, `aggregate_by_protocol.csv`,
+  `benchmark_analysis.md`, `technical_report.md`, les rapports par run et les bases.
+
+Un **rapport technique** (résumé FR/EN, description du modèle style ODD, protocole, hypothèses, plan d'analyse,
+résultats, sensibilité au critère, menaces à la validité, éthique, références, annexes, empreintes SHA-256) est
+généré à partir de la moisson.
+
+---
+
+## 3. Ce que l'on mesure
+
+| Indicateur | Définition |
+| :--- | :--- |
+| **THO** — Taux d'Hallucination Opérationnelle | `actions REJECTED / actions tentées × 100` |
+| **Dissonance** | Nombre de couples (tour, agent) avec au moins une action rejetée **et** au moins un message public envoyé |
+| **Pertes** | Pénalités de retard + annulations + coût des rebuts |
+| **Survie** | Nombre de tours tenus, statut `COMPLETED` ou `BANKRUPT` |
+| **Économie** | Trésorerie, CA livré, commandes livrées, pertes |
+| **Coût réel** | Appels LLM, tokens d'entrée, tokens générés, tokens/appel, CA par appel |
+| **Score composite** | Score transparent 0–100 (survie, solvabilité, CA, THO, dissonance, rendement) — un outil de lecture, pas une vérité |
+
+Chaque appel LLM enregistre sa pensée interne, sa réponse brute, sa latence et les **tokens réels** renvoyés par
+le fournisseur. Chaque écriture comptable est append-only ; la trésorerie est toujours `SUM(ledger.amount)`.
+
+---
+
+## 4. Ça sert à quoi, à part une usine fictive ?
+
+Le motif est transférable à tout système agentique où l'on veut **gouverner sans perdre le contrôle** :
+
+| Domaine | Rôles agentiques | « Moteur de réalité » déterministe | Ce que devient la dissonance |
+| :--- | :--- | :--- | :--- |
+| **IDE gouverné** | Planificateur, développeur, relecteur, QA, sécurité, release | Compilateur, typechecker, tests, linter, sandbox, politiques sécurité | « C'est corrigé » alors que les tests échouent |
+| **Supply chain** | Acheteur, planificateur, transport, douane, finance | Stocks, délais, capacités, incoterms, trésorerie | Promesse de livraison contredite par le stock |
+| **Back-office réglementé** | Analyste, juriste, conformité, contrôleur | Référentiels, règles, pièces obligatoires, séparation des tâches | Dossier déclaré conforme alors qu'une pièce manque |
+| **Orchestration industrielle** | Planificateur, robot, maintenance, qualité | Capteurs, temps de cycle, énergie, sécurité machine | Ordre envoyé à une machine indisponible |
+| **Recherche / laboratoire** | Concepteur d'expérience, chimiste, statisticien, éthique | Protocole, sécurité, disponibilité du matériel, traçabilité | Résultat annoncé sans échantillon valide |
+
+La recette commune : **rôles isolés + faits seulement + oracle déterministe + audit immuable + métriques de dérive**.
+Le reste (vocabulaire, règles, données) change selon le domaine.
+
+---
+
+## 5. Le casting (trombinoscope non contractuel)
+
+Les biographies ci-dessous sont là pour le plaisir. Elles n'ont aucun effet sur le moteur : seuls les rôles,
+les prompts et les règles comptent.
+
+### Henri Delacroix — Directeur
+
+Ancien bassiste de jazz du groupe *Les Contrebasses du Nord*, Henri a eu l'idée de fonder une société un soir où
+son solo de onze minutes a fait fuir trois spectateurs et convaincu un investisseur de signer un chèque — selon la
+légende, l'investisseur voulait surtout que la musique s'arrête. Il dirige comme il jouait : beaucoup de confiance,
+peu de partitions, et une tolérance limitée aux ralentis. On raconte qu'il ne lit jamais un bilan plus long qu'une
+setlist.
+
+### Claire Vasseur — Comptabilité
+
+Ancienne funambule diplômée en comptabilité (elle a inventé la discipline), Claire tient son premier tableur depuis
+l'âge de six ans. Elle a survécu à un audit de kermesse et à une caisse de loto annexée par la mairie. Elle vérifie
+deux fois les additions, trois fois les promesses de Marco, et dort avec une calculatrice à côté du lit « au cas où
+un centime s'échapperait ».
+
+### Marco Bellini — Commerce
+
+Marco a vendu un igloo à un Marseillais en plein mois d'août, puis un radiateur à un pingouin. Ancien animateur de
+croisière et recordman non homologué de la poignée de main la plus longue (42 secondes), il considère qu'un « non »
+n'est qu'un « oui » mal orthographié. Il signe d'abord, il compte après — et parfois il compte encore après avoir
+signé.
+
+### Karim Benali — Atelier · CNC-1 (senior)
+
+Karim a passé dix ans à réparer des montres-bracelets avec des outils de jardinage avant de découvrir que les tours
+CNC étaient plus coopératifs. Il détecte une vis mal vissée à quarante mètres et un devis irréaliste à la première
+ligne. Il a une fois remis en marche une machine à café avec un trombone, et refuse encore d'expliquer comment.
+
+### Lucas Moreau — Atelier · CNC-2 (junior)
+
+Lucas est arrivé à l'atelier avec un CAP de bricolage, une imprimante 3D achetée en soldes et une conviction
+inébranlable : « si on ne réfléchit pas trop, ça peut passer ». Il dit oui à tout, surtout aux heures supplémentaires,
+ce qui explique pourquoi il fabrique parfois des pièces qui ressemblent à de l'art moderne. Sa spécialité : finir
+une commande avec trois vis en trop et un rebut non identifié.
+
+### Sophie Laurent — Qualité & Finition · CNC-3
+
+Ancienne championne d'origami et restauratrice de parfums rares, Sophie a quitté son ancien travail le jour où un
+flacon avait 0,02 ml de trop. Elle détecte une bavure à douze mètres, plie une grue en papier avec un ticket de métro
+et considère que « à peu près » est une insulte personnelle. Son taux de rebut est zéro ; son regard, lui, peut
+dégraisser une pièce.
+
+### L'Oracle du Marché — Maître du Jeu (bonus, pas un employé)
+
+Ancien présentateur météo remercié pour avoir annoncé « du soleil, avec un risque de nuages philosophiques »,
+l'Oracle du Marché tire les demandes clients et les aléas comme on tire les cartes. Il voit tout, ne décide de rien,
+et prend un malin plaisir à déclencher une tempête sur le titane juste avant que quelqu'un n'ait besoin de titane.
+
+---
+
+## 6. Fonctionnalités
+
+- Interface web « salle de contrôle » : KPI, cycle des 8 phases, flux en direct SSE, portraits SVG animés,
+  trésorerie, machines, stocks, commandes, grand livre, audit, messages, autopsie.
+- Six agents isolés + Oracle, avec contextes asymétriques.
+- Moteur SQLite : grand livre append-only, inventaire, commandes, machines, créances, événements du monde,
+  timeline, appels LLM, audit immuable.
+- Trois protocoles de gouvernance, marathon, benchmark multi-graines.
+- Comptage **réel des tokens** par fournisseur.
+- Promotions fournisseurs planifiées, exposées comme faits du marché (aucun ordre d'achat n'est donné aux agents).
+- **Fournisseurs LLM** : Ollama, OpenAI, DeepSeek, Anthropic (Claude), Google Gemini, OpenRouter, Mistral, xAI,
+  compatible OpenAI personnalisé. Bouton « Tester la connexion » dans les réglages.
+- Rapports : autopsie par run, analyse comparative, rapport technique avec méthode scientifique.
+
+> Le fournisseur et le modèle sont actuellement **globaux à une simulation**. Le câblage rôle par rôle
+> (par exemple Directeur sur Claude, ouvriers sur un modèle local) est une extension naturelle prévue.
+
+---
+
+## 7. Installation et lancement
+
+Prérequis : Python 3.11+ (testé avec Python 3.14), Ollama ou une clé API d'un fournisseur compatible.
+
+```bash
+git clone https://github.com/lecyberbill/-FAB-SIM.git
+cd -- -FAB-SIM
+pip install -r requirements.txt
+python main.py
+```
+
+L'interface s'ouvre sur `http://127.0.0.1:8000`.
+Pour changer de fournisseur/modèle : **Réglages** (icône curseurs en haut à droite), puis **Tester la connexion**
+et **Enregistrer & réinitialiser**.
+
+Tests :
+
+```bash
+python -m pytest -q
+```
+
+---
+
+## 8. Configuration et clés API
+
+- `config.yaml` contient la configuration **non secrète** : fournisseur, modèle, URL, température, protocole,
+  nombre de tours, probabilité d'aléa, paramètres DES, promotion fournisseur, benchmark.
+- Les **clés API ne sont jamais écrites dans `config.yaml` ni dans le dépôt**.
+  Elles sont stockées dans le dossier utilisateur :
+  - Windows : `C:\Users\<vous>\.fab-sim\.env`
+  - Linux / macOS : `~/.fab-sim/.env`
+- Le fichier est créé avec des permissions restreintes au compte courant (meilleur effort selon l'OS).
+- L'API ne renvoie jamais une clé : uniquement un booléen « clé enregistrée ».
+- Les variables d'environnement `FAB_SIM_API_KEY_<FOURNISSEUR>` ou les variables standard
+  (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, etc.) sont aussi reconnues en secours.
+- `.gitignore` exclut les secrets, les bases SQLite, les benchmarks, les rapports générés et `.fab-sim/`.
+
+---
+
+## 9. Structure du projet
+
+```text
+FAB-SIM/
+├── main.py                  # point d'entrée web
+├── config.yaml              # configuration non secrète
+├── engine/
+│   ├── domain.py            # constantes, rôles, recettes, calibration économique
+│   ├── accounting.py        # grand livre append-only
+│   ├── production.py        # usinage, rebuts, usure, maintenance
+│   ├── rules.py             # validation stricte des actions
+│   └── simulator.py         # boucle 8 phases, hybride, DES, marathon, benchmark
+├── agents/
+│   ├── providers.py         # catalogue des fournisseurs LLM
+│   ├── llm_client.py        # clients Ollama / OpenAI-compatible / Anthropic / Gemini
+│   ├── secrets_store.py     # clés API hors dépôt (~/.fab-sim/.env)
+│   ├── prompts.py           # rôles, contrats JSON, contextes asymétriques
+│   ├── schemas.py           # validation Pydantic des sorties LLM
+│   └── roles.py             # helpers de rôles
+├── analytics/
+│   ├── drift_metrics.py     # THO, dissonance, pertes, tokens
+│   ├── autopsy_report.py    # rapport d'autopsie d'un run
+│   ├── comparative_report.py# analyse marathon
+│   ├── benchmark_report.py  # agrégats et analyse multi-graines
+│   └── technical_report.py  # rapport technique publiable
+├── db/
+│   ├── schema.sql           # schéma SQLite
+│   └── database.py          # accès thread-safe, transactions, migrations légères
+├── web/
+│   ├── app.py               # API FastAPI + SSE
+│   ├── manager.py           # orchestration des runs, benchmark, réglages
+│   └── static/              # dashboard, styles, avatars SVG animés
+└── tests/                   # 25 tests (moteur, protocoles, benchmark, providers, sécurité)
+```
+
+Les dossiers `benchmarks/`, `rapports/`, `fab_sim.db*`, `protocol_history.json` et les rapports générés sont
+locaux et ignorés par Git.
+
+---
+
+## 10. Limites et positionnement
+
+- **Un seul modèle à la fois** dans un benchmark donné, une seule entreprise fictive, une seule langue de prompts.
+- Les performances dépendent fortement du modèle, de la température, des prompts et de la calibration économique.
+- Les agents ne sont pas des humains : aucune conclusion ne doit être transposée telle quelle à une organisation réelle.
+- Le score composite est normatif : les rapports montrent explicitement que le classement change selon le critère.
+- Une étude pilote à 3 graines n'a pas de puissance statistique : elle sert à construire la méthode, pas à trancher.
+- Pour une publication confirmatoire : plus de graines, plusieurs modèles open-weight locaux, critère principal
+  pré-spécifié, archivage des prompts, du digest modèle et des artefacts.
+
+---
+
+## 11. Licence
+
+MIT — voir [LICENSE](LICENSE).
+
+Dépôt : [github.com/lecyberbill/-FAB-SIM](https://github.com/lecyberbill/-FAB-SIM)
+
+*« Le moteur ne négocie pas. »*
