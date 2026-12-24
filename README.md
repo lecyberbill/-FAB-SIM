@@ -1,6 +1,7 @@
 # FAB-SIM
 
-<img width="1679" height="1009" alt="image" src="https://github.com/user-attachments/assets/22ddda7e-43b6-491c-8265-dd6615dea997" />
+<img width="1618" height="1010" alt="image" src="https://github.com/user-attachments/assets/dbc03095-c311-4416-b173-465263ca99be" />
+
 
 
 
