@@ -7,6 +7,38 @@ Deux protocoles sont disponibles :
 | `event_driven_rag` | **Push** : le moteur injecte automatiquement les extraits documentaires avant chaque activation employé. |
 | `event_driven_rag_pull` | **Pull** : aucune injection automatique ; l'agent demande lui-même une recherche, le moteur l'exécute puis le rappelle une seule fois pour décider. |
 
+## Vue d'ensemble
+
+```mermaid
+flowchart LR
+    subgraph MOTEUR["Moteur déterministe FAB-SIM"]
+        DB[("SQLite<br/>commandes · stocks · machines")]
+        SIM["Simulateur<br/>DES / phases"]
+        VAL["Validateur d'actions"]
+    end
+    subgraph KNOW["Base de connaissances (statique)"]
+        GRAPH["Graphe métier<br/>nœuds + relations"]
+        DOCS["Documents / chunks<br/>rôles ACL + entités"]
+    end
+    subgraph RAG["Graph RAG déterministe"]
+        RET["Retriever<br/>seed → 1-2 sauts → score → ACL → budget"]
+        CTX["ContextBuilder"]
+    end
+    LLM["Agent LLM<br/>(mêmes prompts système)"]
+
+    DB -->|"faits situationnels"| CTX
+    GRAPH --> RET
+    DOCS --> RET
+    CTX -->|"contexte utilisateur"| LLM
+    RET -->|"V1 push : extraits injectés"| CTX
+    LLM -->|"V2 pull : recherches"| RET
+    RET -.->|"V2 pull : extraits + rappel unique"| LLM
+    LLM -->|"actions / messages JSON"| VAL
+    VAL -->|"VALIDATED / REJECTED"| DB
+    SIM -->|"déclenche activations"| CTX
+    RET -->|"journal"| DB
+```
+
 ## Principe
 
 Le mode **`event_driven_rag`** (« Événementiel + Graph RAG ») reprend exactement la boucle
@@ -42,6 +74,35 @@ des ACL par rôle et du budget de récupération, jamais de fausses données.
 - **Documents** : chunks courts avec `roles` (ACL) et `entities` (ancrage graphe).
   Les faits sont alignés sur `engine/domain.py` et les règles du moteur.
 
+```mermaid
+flowchart LR
+    P1["product:V1<br/>Vanne Thermique"] -->|"requiert ×2"| AC["raw:ACIER"]
+    P1 -->|"requiert ×1"| CU["raw:CUIVRE"]
+    P2["product:G2<br/>Capteur Gyroscopique"] -->|"requiert ×1"| AC
+    P2 -->|"requiert ×3"| CU
+    P3["product:T3<br/>Actionneur Titane"] -->|"requiert ×2"| AC
+    P3 -->|"requiert ×2"| TI["raw:TITANE"]
+    SA["supplier:ACIER_FOURN<br/>délai 1 tour"] -->|"fournit"| AC
+    SC["supplier:CUIVRE_FOURN<br/>délai 1 tour"] -->|"fournit"| CU
+    ST["supplier:TITANE_FOURN<br/>délai 2 tours"] -->|"fournit"| TI
+
+    M1["machine:CNC-1 · KARIM"] --- PR_AT["PROC-ATELIER / PROC-MAINT"]
+    M2["machine:CNC-2 · LUCAS"] --- PR_AT
+    M3["machine:CNC-3 · SOPHIE"] --- PR_AT
+    PR_AT --- D1["PROC-ATELIER-01/02<br/>recettes, heures, rebuts"]
+    PR_AT --- D2["PROC-MAINT-01<br/>usure, pannes, réparation"]
+    PR_ACH["PROC-ACHATS-01/02<br/>délais, blocage"] --- SA
+    PR_ACH --- SC
+    PR_ACH --- ST
+    PR_VTE["PROC-VENTE-01 · PROC-EXPEDITION-01"] --- P1
+    PR_VTE --- P2
+    PR_VTE --- P3
+```
+
+Chaque chunk porte une **ACL de rôles** : par exemple un contrat fournisseur n'est visible que par
+`DIRECTEUR` / `COMPTABLE`, tandis que les recettes et l'atelier sont visibles par les ouvriers,
+le Directeur et la Comptable.
+
 ### Récupération push (V1)
 
 1. Le moteur choisit des nœuds d'entrée selon le rôle et la situation (produits des commandes
@@ -50,6 +111,30 @@ des ACL par rôle et du budget de récupération, jamais de fausses données.
 3. Score des chunks = proximité graphe + recouvrement lexical éventuel ; filtrage ACL du rôle.
 4. Sélection bornée : **3 chunks / 500 tokens max** par défaut.
 5. Injection dans le contexte utilisateur de l'agent, sans modifier le prompt système.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant DES as Simulateur DES
+    participant CTX as ContextBuilder
+    participant RET as Retriever (graphe + docs)
+    participant LLM as Agent LLM
+    participant VAL as Validateur moteur
+
+    DES->>CTX: activation rôle (tour, phase, skill)
+    CTX->>CTX: construit les faits situationnels du rôle
+    CTX->>RET: retrieve_push(role, db, tour)
+    RET->>RET: seeds rôle/situation → 1-2 sauts → score → ACL
+    RET-->>CTX: jusqu'à 3 chunks / 500 tokens
+    CTX->>LLM: contexte + extraits sourcés
+    LLM-->>CTX: JSON actions + messages
+    CTX->>VAL: exécute actions une par une
+    VAL-->>CTX: VALIDATED / REJECTED + motif
+    CTX->>CTX: journalise agent_calls + rag_retrievals
+```
+
+Ici, aucun appel LLM supplémentaire : la récupération est entièrement déterministe et s'insère dans
+le contexte avant l'appel à l'agent.
 
 ### Budget et configuration
 
@@ -102,6 +187,36 @@ Le moteur :
 Si l'agent répond directement sans `recherches`, il agit sans vérification : c'est cet arbitrage
 « vérifier ou faire confiance » que la V2 permet de mesurer (taux de consultation par rôle, requêtes
 utiles, excès de confiance, coût en appels/tokens supplémentaires).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant DES as Simulateur DES
+    participant AG as Agent LLM
+    participant RET as Retriever (graphe + docs)
+    participant VAL as Validateur moteur
+
+    DES->>AG: contexte + interface outil pull
+    AG-->>DES: JSON avec recherches (0 à 2 requêtes)
+    alt recherches présentes
+        DES->>DES: journalise agent_calls.call_type = rag_query
+        DES->>RET: retrieve_pull_requests(role, requêtes)
+        RET->>RET: seeds entités/requête → 1-2 sauts → score → ACL
+        RET-->>DES: extraits sourcés + budget
+        DES->>DES: journalise rag_retrievals (mode = pull)
+        DES->>AG: rappel unique : contexte + extraits sourcés
+        AG-->>DES: réponse finale (actions / messages)
+    else aucune recherche
+        DES->>DES: aucune requête : l'agent agit sans vérifier
+        AG-->>DES: réponse directe (actions / messages)
+    end
+    DES->>VAL: exécute la réponse finale
+    VAL-->>DES: VALIDATED / REJECTED
+```
+
+Deux coûts sont à suivre : les **tokens d'extraits** (`rag_retrievals.tokens_estimated`) et le
+**coût du rappel complet** (`agent_calls.call_type = rag_query`). Le second est en pratique bien
+supérieur au premier.
 
 ## Tests
 

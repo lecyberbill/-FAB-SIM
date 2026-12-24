@@ -24,6 +24,10 @@ n'écrit rien en base et n'influence jamais le moteur déterministe.
   quand ils sont l'agent actif, avec halo, animation de marche/travail et bulle courte.
 - **Oracle du Marché** : tour cristal violette flottante avec anneaux animés et bulle de sa
   dernière pensée (tronquée).
+- **Tableau du carnet de commandes** : panneau HUD fixé **en haut à droite du canvas** pour ne pas
+  recouvrir la scène, listant les commandes actives (LATE, EN PRODUCTION, ACCEPTÉE, PROPOSÉE), triées par
+  urgence puis échéance : numéro, produit coloré, avancement `produit/quantité`, échéance et pastille de
+  statut ; pagination automatique (4 lignes par page).
 - **Décor** : bureau (Direction / Compta / Ventes), quai d'expédition avec route de sortie, fond étoilé,
   étiquettes de zones et effets flottants sur ventes, actions, aléas, alertes et livraisons.
 - **Camions d'expédition** : à chaque vente/livraison (`kind = vente`), un camion chargé des caisses

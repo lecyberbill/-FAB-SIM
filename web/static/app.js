@@ -3647,6 +3647,93 @@
     if (thought) fBubble(ctx, thought.slice(0, 110), x, y + 0.35, 4.8, FCOL.violet, { maxWidth: 230, size: 9.5, lift: 44 });
   }
 
+  function fDrawOrderBoard(ctx, t, snap, viewW, viewH) {
+    const dims = viewW < 760
+      ? { w: 194, h: 126, rowH: 17, size: 9.5, title: 9 }
+      : { w: 224, h: 134, rowH: 19, size: 10, title: 10 };
+    const width = dims.w;
+    const height = dims.h;
+    const bx = viewW - width - 16;
+    const by = 16;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.34)';
+    fRoundRectPath(ctx, bx + 3, by + 5, width, height, 10);
+    ctx.fill();
+    const grad = ctx.createLinearGradient(bx, by, bx, by + height);
+    grad.addColorStop(0, 'rgba(18, 30, 52, 0.95)');
+    grad.addColorStop(1, 'rgba(8, 14, 26, 0.96)');
+    fRoundRectPath(ctx, bx, by, width, height, 10);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,179,71,0.58)';
+    ctx.lineWidth = 1.3;
+    ctx.shadowColor = 'rgba(255,179,71,0.35)';
+    ctx.shadowBlur = 12;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.font = `800 ${dims.title}px "Segoe UI", system-ui, sans-serif`;
+    ctx.fillStyle = FCOL.amber;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('CARNET DE COMMANDES', bx + 11, by + 15);
+    const orders = Array.isArray(snap && snap.orders) ? snap.orders : [];
+    const priority = { LATE: 0, IN_PRODUCTION: 1, ACCEPTED: 2, PROPOSED: 3 };
+    const active = orders
+      .filter((o) => Object.prototype.hasOwnProperty.call(priority, o.status))
+      .sort((a, b) =>
+        (priority[a.status] ?? 9) - (priority[b.status] ?? 9)
+        || num(a.due_turn, 99) - num(b.due_turn, 99)
+        || num(a.id) - num(b.id));
+    ctx.textAlign = 'right';
+    ctx.font = '700 8.5px "Consolas", monospace';
+    ctx.fillStyle = FCOL.muted;
+    ctx.fillText(`${active.length} cmd`, bx + width - 11, by + 15);
+    ctx.strokeStyle = 'rgba(148,163,184,0.2)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(bx + 10, by + 26);
+    ctx.lineTo(bx + width - 10, by + 26);
+    ctx.stroke();
+    const rowsPerPage = 4;
+    const pages = Math.max(1, Math.ceil(active.length / rowsPerPage));
+    const page = Math.floor(t / 3.8) % pages;
+    const visible = active.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage);
+    const statusColors = { PROPOSED: FCOL.blue, ACCEPTED: FCOL.cyan, IN_PRODUCTION: FCOL.violet, LATE: FCOL.red };
+    const rowStart = by + 40;
+    if (!visible.length) {
+      ctx.textAlign = 'left';
+      ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = FCOL.muted;
+      ctx.fillText('Aucune commande active', bx + 12, by + height / 2);
+    } else {
+      visible.forEach((o, i) => {
+        const ry = rowStart + i * dims.rowH;
+        const color = statusColors[o.status] || FCOL.muted;
+        const itemColor = ITEM_COLORS[o.product_code] || FCOL.cyan;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(bx + 15, ry, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.font = `700 ${dims.size}px "Consolas", monospace`;
+        ctx.fillStyle = FCOL.text;
+        ctx.fillText(`#${o.id}`, bx + 24, ry);
+        ctx.fillStyle = itemColor;
+        ctx.fillText(String(o.product_code || '?'), bx + 64, ry);
+        ctx.fillStyle = FCOL.muted;
+        ctx.fillText(`${num(o.quantity_produced, 0)}/${num(o.quantity, 0)}`, bx + 96, ry);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = o.status === 'LATE' ? FCOL.red : '#c5d2e6';
+        ctx.fillText(`T${o.due_turn ?? '?'}`, bx + width - 12, ry);
+      });
+    }
+    ctx.textAlign = 'left';
+    ctx.font = '700 8px "Consolas", monospace';
+    ctx.fillStyle = FCOL.faint;
+    ctx.fillText(`page ${page + 1}/${pages}`, bx + 11, by + height - 10);
+    ctx.restore();
+  }
+
   function fDrawTruck(ctx, t, x, y, opts = {}) {
     const loaded = Boolean(opts.loaded);
     const product = opts.product || 'V1';
@@ -4149,6 +4236,7 @@
     drawables.forEach((item) => item.fn());
     fDrawParticles(ctx);
     ctx.restore();
+    fDrawOrderBoard(ctx, t, snap, w, h);
   }
 
   function fUpdateHud(snap) {
