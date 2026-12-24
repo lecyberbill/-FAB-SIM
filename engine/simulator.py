@@ -246,6 +246,7 @@ class Simulator:
             "max_chunks": max(1, min(8, int(raw_rag.get("max_chunks", 3)))),
             "max_tokens": max(80, min(2000, int(raw_rag.get("max_tokens", 500)))),
             "max_hops": max(1, min(3, int(raw_rag.get("max_hops", 2)))),
+            "max_pull_requests": max(1, min(4, int(raw_rag.get("max_pull_requests", 2)))),
         }
         self.retriever = None
         if self.protocol in D.RAG_PROTOCOLS:
@@ -1212,6 +1213,93 @@ class Simulator:
         ) = self._request_structured(
             system_prompt, user_prompt, lambda obj: AgentOutput.model_validate(obj), role=role
         )
+
+        if (
+            ok
+            and isinstance(parsed, AgentOutput)
+            and parsed.recherches
+            and self.protocol in D.RAG_PULL_PROTOCOLS
+            and self.retriever is not None
+            and role in D.AGENT_ROLES
+        ):
+            query_thought = (parsed.reflexion_interne or "").strip() or (thinking or "").strip()[:2000]
+            call_provider, call_model = self._client_meta(role)
+            self.db.execute(
+                "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, "
+                "latency_ms, prompt_tokens, completion_tokens, total_tokens, provider, model) "
+                "VALUES (?, ?, ?, 'rag_query', ?, ?, 'OK', NULL, ?, ?, ?, ?, ?, ?)",
+                (
+                    turn, phase, role, query_thought[:4000], raw[:30000], latency,
+                    prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
+                ),
+            )
+            max_requests = max(1, int(self.rag_cfg.get("max_pull_requests", 2)))
+            raw_requests = [
+                {"entite": search.entite, "requete": search.requete}
+                for search in parsed.recherches[:max_requests]
+            ]
+            try:
+                retrieval = self.retriever.retrieve_pull_requests(
+                    role,
+                    raw_requests,
+                    db=self.db,
+                    turn=turn,
+                    max_chunks=self.rag_cfg.get("max_chunks"),
+                    max_tokens=self.rag_cfg.get("max_tokens"),
+                    max_hops=self.rag_cfg.get("max_hops"),
+                    max_requests=max_requests,
+                )
+            except Exception as exc:
+                from knowledge.graph import RetrievalResult
+
+                retrieval = RetrievalResult(
+                    role=role,
+                    mode="pull",
+                    query=" | ".join(item["requete"] for item in raw_requests if item["requete"]),
+                    budget_tokens=int(self.rag_cfg.get("max_tokens", 500)),
+                )
+                self._timeline(
+                    turn,
+                    phase,
+                    "erreur",
+                    role,
+                    f"{label} — recherche documentaire impossible",
+                    f"{type(exc).__name__}: {exc}",
+                    severity="warning",
+                    payload={"role": role, "error": str(exc)},
+                )
+            try:
+                self.db.execute(
+                    "INSERT INTO rag_retrievals (turn, phase, role, mode, query, seeds_json, nodes_json, "
+                    "doc_ids_json, tokens_estimated, hit) VALUES (?, ?, ?, 'pull', ?, ?, ?, ?, ?, ?)",
+                    (
+                        turn,
+                        phase,
+                        role,
+                        retrieval.query,
+                        json.dumps(retrieval.seeds, ensure_ascii=False),
+                        json.dumps(retrieval.nodes_visited, ensure_ascii=False),
+                        json.dumps([chunk.doc_id for chunk in retrieval.chunks], ensure_ascii=False),
+                        int(retrieval.tokens_estimate),
+                        1 if retrieval.chunks else 0,
+                    ),
+                )
+            except Exception:
+                pass
+            excerpts = self.retriever.format_context(retrieval)
+            pull_prompt = (
+                user_prompt
+                + "\n\n=== RÉSULTATS DE TA RECHERCHE DOCUMENTAIRE (pull) ===\n"
+                + excerpts
+                + "\n\n(Unique round de recherche utilisé : réponds maintenant avec actions/messages uniquement, "
+                "sans nouvelles recherches.)"
+            )
+            (
+                ok, parsed, thinking, raw, status, error, latency,
+                prompt_tokens, completion_tokens, total_tokens,
+            ) = self._request_structured(
+                system_prompt, pull_prompt, lambda obj: AgentOutput.model_validate(obj), role=role
+            )
 
         if not ok or not isinstance(parsed, AgentOutput):
             if status == "LLM_ERROR" and is_infrastructure_error(error):

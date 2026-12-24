@@ -407,7 +407,7 @@ class ContextBuilder:
             raise ValueError(f"Rôle inconnu : {role}")
         if (
             self.retriever is not None
-            and self.protocol in D.RAG_PROTOCOLS
+            and self.protocol in D.RAG_PUSH_PROTOCOLS
             and role in D.AGENT_ROLES
         ):
             result = self.retriever.retrieve_push(
@@ -420,6 +420,18 @@ class ContextBuilder:
             )
             self.last_retrieval = result
             base = base + "\n\n" + self.retriever.format_context(result)
+        elif self.protocol in D.RAG_PULL_PROTOCOLS and role in D.AGENT_ROLES:
+            max_requests = int(self.rag_cfg.get("max_pull_requests", 2) or 2)
+            base = base + (
+                "\n\n=== OUTIL DE RECHERCHE DOCUMENTAIRE (pull — base de connaissances FAB) ===\n"
+                f"Fait : tu peux demander jusqu'à {max_requests} recherche(s) dans la base documentaire FAB "
+                "(procédures, contrats fournisseurs, règles atelier/comptables), filtrées par ton rôle.\n"
+                "Format : ajoute dans ta réponse JSON le champ \"recherches\": "
+                "[{\"entite\": \"MACHINE:CNC-1\", \"requete\": \"...\"}].\n"
+                "Si tu utilises \"recherches\", ne mets ni actions ni messages dans cette réponse : "
+                "le moteur exécutera la recherche, te renverra les extraits sourcés et te rappellera une seule fois pour décider.\n"
+                "Si tu n'as pas besoin de vérifier, réponds normalement avec actions/messages (sans \"recherches\")."
+            )
         return base
 
     def _fmt_director_facts(self, turn: int) -> str:

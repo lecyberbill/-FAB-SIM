@@ -133,7 +133,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         **promo,
     }
     rag = sim.get("rag") if isinstance(sim.get("rag"), dict) else {}
-    sim["rag"] = {"max_chunks": 3, "max_tokens": 500, "max_hops": 2, **rag}
+    sim["rag"] = {"max_chunks": 3, "max_tokens": 500, "max_hops": 2, "max_pull_requests": 2, **rag}
     return data
 
 
@@ -2085,7 +2085,8 @@ class SimulationManager:
                     protocol = D.PROTOCOL_ALIASES.get(raw_protocol, raw_protocol)
                     if protocol not in D.PROTOCOL_MODES:
                         raise ValueError(
-                            "Protocole inconnu. Valeurs possibles : linear, hybrid, event_driven, event_driven_rag."
+                            "Protocole inconnu. Valeurs possibles : linear, hybrid, event_driven, "
+                            "event_driven_rag, event_driven_rag_pull."
                         )
                     new_config["simulation"]["protocol"] = protocol
                 if "mj_intervient" in sim_ov:

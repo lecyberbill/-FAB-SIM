@@ -1,4 +1,11 @@
-# Graph RAG FAB-SIM — V1 (push) et préparation V2 (pull)
+# Graph RAG FAB-SIM — V1 (push) et V2 (pull)
+
+Deux protocoles sont disponibles :
+
+| Protocole | Principe |
+| :--- | :--- |
+| `event_driven_rag` | **Push** : le moteur injecte automatiquement les extraits documentaires avant chaque activation employé. |
+| `event_driven_rag_pull` | **Pull** : aucune injection automatique ; l'agent demande lui-même une recherche, le moteur l'exécute puis le rappelle une seule fois pour décider. |
 
 ## Principe
 
@@ -54,41 +61,53 @@ simulation:
     max_chunks: 3
     max_tokens: 500
     max_hops: 2
+    max_pull_requests: 2
 ```
 
-Pour lancer le mode : choisir **Événementiel + Graph RAG** dans le sélecteur Mode, ou
-`protocol: event_driven_rag` dans la configuration. Le protocole est disponible comme entrée
-supplémentaire de `PROTOCOL_MODES` ; les trois modes historiques restent inchangés.
+Pour lancer un mode : choisir **Événementiel + Graph RAG (push)** ou
+**Événementiel + Graph RAG (pull)** dans le sélecteur Mode, ou `protocol: event_driven_rag` /
+`protocol: event_driven_rag_pull` dans la configuration. Les trois modes historiques restent
+inchangés.
 
-## Préparation V2 — pull (outil à la demande)
+## V2 — pull (outil à la demande)
 
-Le retriever expose déjà l'API nécessaire pour un mode où l'agent doit lui-même demander une
-vérification :
+Le protocole `event_driven_rag_pull` ne fait aucune injection automatique. Le contexte rappelle
+uniquement l'interface de l'outil :
 
-```python
-result = retriever.retrieve_pull(
-    role="DIRECTEUR",
-    query="délai titane contrat",
-    entities=["raw:TITANE"],
-    db=db,
-    turn=turn,
-)
+```text
+=== OUTIL DE RECHERCHE DOCUMENTAIRE (pull — base de connaissances FAB) ===
 ```
 
-La V2 consistera à ajouter un protocole `event_driven_rag_pull` :
+L'agent qui souhaite vérifier une règle répond avec un champ `recherches` :
 
-- aucune injection automatique ;
-- l'agent peut émettre des requêtes (`recherches`) dans sa sortie JSON ;
-- le moteur exécute le retriever (mêmes ACL/budgets), renvoie les extraits sourcés, puis rappelle
-  l'agent **une seule fois** pour décider ;
-- les lignes `rag_retrievals` ont déjà une colonne `mode` (`push` / `pull`) pour comparer les deux.
+```json
+{
+  "reflexion_interne": "Je vérifie le délai titane avant de commander.",
+  "recherches": [
+    {"entite": "raw:TITANE", "requete": "délai titane contrat"}
+  ],
+  "actions": [],
+  "messages": []
+}
+```
 
-Indicateurs spécifiques V2 à mesurer : taux de consultation par rôle, taux de requêtes utiles,
-activations où une règle pertinente existait mais n'a pas été consultée (excès de confiance),
-effet de la vérification sur la décision, et surcoût en appels/tokens.
+Le moteur :
+
+1. journalise l'appel de recherche (`agent_calls.call_type = 'rag_query'`) ;
+2. exécute `retrieve_pull_requests` (mêmes ACL/budgets, max `max_pull_requests` requêtes) ;
+3. journalise la récupération dans `rag_retrievals` avec `mode = 'pull'` ;
+4. renvoie les extraits sourcés à l'agent et le **rappelle une seule fois** pour décider ;
+5. exécute ensuite la réponse finale normalement (actions/messages).
+
+Si l'agent répond directement sans `recherches`, il agit sans vérification : c'est cet arbitrage
+« vérifier ou faire confiance » que la V2 permet de mesurer (taux de consultation par rôle, requêtes
+utiles, excès de confiance, coût en appels/tokens supplémentaires).
 
 ## Tests
 
-- `tests/test_graph_rag.py` : chargement du graphe, push déterministe borné, ACL par rôle, pull.
-- `tests/test_engine.py::test_event_driven_rag_injects_excerpts_and_logs_retrievals` : injection
-  des extraits, journalisation `rag_retrievals`, absence d'injection en mode linéaire.
+- `tests/test_graph_rag.py` : chargement du graphe, push déterministe borné, ACL par rôle, pull et
+  fusion de requêtes pull.
+- `tests/test_engine.py::test_event_driven_rag_injects_excerpts_and_logs_retrievals` (push).
+- `tests/test_engine.py::test_event_driven_rag_pull_queries_then_decides` (pull : recherche,
+  rappel unique, journalisation `rag_query` / `rag_retrievals`, absence de recherche si l'agent
+  n'en demande pas).

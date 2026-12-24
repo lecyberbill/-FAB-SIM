@@ -33,12 +33,45 @@ class AgentMessage(BaseModel):
     text: str = ""
 
 
+class AgentSearch(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    entite: str = ""
+    requete: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return {"requete": value}
+        if not isinstance(value, dict):
+            return {}
+        data = dict(value)
+        if "entite" not in data:
+            for key in ("entity", "node", "noeud", "cible", "entite_id", "id"):
+                if data.get(key):
+                    data["entite"] = data[key]
+                    break
+        if "requete" not in data:
+            for key in ("query", "question", "q", "recherche", "texte"):
+                if data.get(key):
+                    data["requete"] = data[key]
+                    break
+        return data
+
+    @field_validator("entite", "requete", mode="before")
+    @classmethod
+    def _clean_text(cls, value: Any) -> str:
+        return _text(value)
+
+
 class AgentOutput(BaseModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     reflexion_interne: str = Field(default="", alias="reflection")
     actions: list[AgentAction] = Field(default_factory=list)
     messages: list[AgentMessage] = Field(default_factory=list)
+    recherches: list[AgentSearch] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -60,6 +93,11 @@ class AgentOutput(BaseModel):
             for key in ("message", "messages_json", "communications"):
                 if key in data:
                     data["messages"] = data[key]
+                    break
+        if "recherches" not in data:
+            for key in ("recherche", "recherches_documentaires", "searches", "queries", "requetes"):
+                if key in data:
+                    data["recherches"] = data[key]
                     break
         return data
 
@@ -112,6 +150,17 @@ class AgentOutput(BaseModel):
                     merged.setdefault(key, val)
             cleaned.append({"type": _text(action_type), "params": merged})
         return cleaned
+
+    @field_validator("recherches", mode="before")
+    @classmethod
+    def _clean_searches(cls, value: Any) -> list[Any]:
+        if value is None:
+            return []
+        if isinstance(value, (str, dict)):
+            return [value]
+        if isinstance(value, (list, tuple)):
+            return [item for item in value if isinstance(item, (str, dict))]
+        return []
 
     @field_validator("messages", mode="before")
     @classmethod

@@ -721,6 +721,67 @@ def test_event_driven_rag_injects_excerpts_and_logs_retrievals(tmp_path: Path) -
     assert "EXTRAITS DOCUMENTAIRES" not in linear.context.build("DIRECTEUR")
 
 
+def test_event_driven_rag_pull_queries_then_decides(tmp_path: Path) -> None:
+    search_calls = {"count": 0}
+
+    def responder(system_prompt: str, user_prompt: str) -> Any:
+        if "Oracle du Marché" in system_prompt:
+            return noop_responder(system_prompt, user_prompt)
+        if "OUTIL DE RECHERCHE DOCUMENTAIRE" in user_prompt and "RÉSULTATS DE TA RECHERCHE" not in user_prompt:
+            search_calls["count"] += 1
+            return {
+                "reflexion_interne": "Je vérifie les délais titane.",
+                "recherches": [{"entite": "raw:TITANE", "requete": "délai titane contrat"}],
+                "actions": [],
+                "messages": [],
+            }
+        if "RÉSULTATS DE TA RECHERCHE" in user_prompt:
+            return {
+                "reflexion_interne": "Vérification faite.",
+                "actions": [],
+                "messages": [{"to": "ALL", "text": "Délai titane vérifié."}],
+            }
+        return {"reflexion_interne": "RAS.", "actions": [], "messages": []}
+
+    event_cfg = {
+        "max_activations": 6,
+        "max_calls_per_agent": 1,
+        "mj_intervient": False,
+        "mj_interval": 3,
+        "mj_max_interventions": 0,
+    }
+    sim = make_sim(
+        tmp_path / "pull",
+        responder,
+        max_turns=2,
+        protocol="event_driven_rag_pull",
+        event_driven=event_cfg,
+    )
+    result = sim.run_turn()
+    assert result["ok"] is True
+    assert search_calls["count"] >= 1
+    rows = sim.db.query("SELECT * FROM rag_retrievals ORDER BY id ASC")
+    assert rows
+    assert all(row["mode"] == "pull" and row["role"] in D.AGENT_ROLES for row in rows)
+    assert any(int(row["hit"]) == 1 for row in rows)
+    assert any("titane" in (row["query"] or "").lower() for row in rows)
+    query_calls = sim.db.query("SELECT * FROM agent_calls WHERE call_type = 'rag_query'")
+    assert query_calls
+    pull_context = sim.context.build("DIRECTEUR")
+    assert "OUTIL DE RECHERCHE DOCUMENTAIRE" in pull_context
+    assert "EXTRAITS DOCUMENTAIRES" not in pull_context
+
+    sim2 = make_sim(
+        tmp_path / "pull_no_query",
+        noop_responder,
+        max_turns=2,
+        protocol="event_driven_rag_pull",
+        event_driven=event_cfg,
+    )
+    assert sim2.run_turn()["ok"] is True
+    assert sim2.db.scalar("SELECT COUNT(*) FROM rag_retrievals") == 0
+
+
 def test_event_driven_without_oracle_intervention(tmp_path: Path) -> None:
     def responder(system_prompt: str, user_prompt: str) -> dict[str, Any]:
         if "Oracle du Marché" in system_prompt:

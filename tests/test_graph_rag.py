@@ -37,3 +37,23 @@ def test_graph_rag_budget_truncates_or_limits_chunks() -> None:
     result = retriever.retrieve_push("DIRECTEUR", None, 1)
     assert len(result.chunks) <= 1
     assert result.tokens_estimate <= result.budget_tokens
+
+
+def test_graph_rag_pull_requests_merge_and_cap() -> None:
+    retriever = load_default_retriever(max_chunks=2, max_tokens=300)
+    result = retriever.retrieve_pull_requests(
+        "DIRECTEUR",
+        [
+            {"entite": "raw:TITANE", "requete": "délai titane contrat"},
+            {"entite": "raw:ACIER", "requete": "délai acier"},
+            {"entite": "raw:CUIVRE", "requete": "délai cuivre"},
+        ],
+        max_requests=2,
+    )
+    assert result.mode == "pull"
+    assert result.hit
+    assert len(result.chunks) <= 2
+    assert result.tokens_estimate <= result.budget_tokens
+    assert "titane" in result.query.lower()
+    keys = [(chunk.doc_id, chunk.chunk_id) for chunk in result.chunks]
+    assert len(keys) == len(set(keys))

@@ -176,14 +176,21 @@ PROTOCOL_MODES: dict[str, dict[str, str]] = {
         "description": "Réception, Oracle, puis simulation à événements discrets (DES) : une file de priorité horodatée ordonne activations, livraisons de messages et interventions de l'Oracle sur une horloge de journée. Clôture et survie restent déterministes.",
     },
     "event_driven_rag": {
-        "label": "Événementiel + Graph RAG",
+        "label": "Événementiel + Graph RAG (push)",
         "tagline": "DES + extraits documentaires sourcés (push)",
         "description": "Même boucle événementielle (DES, Oracle régisseur), avec injection déterministe d'extraits documentaires sourcés issus du graphe métier FAB avant chaque activation employé. Aucun appel LLM supplémentaire ; les faits restent filtrés par rôle.",
     },
+    "event_driven_rag_pull": {
+        "label": "Événementiel + Graph RAG (pull)",
+        "tagline": "DES + recherche documentaire à la demande",
+        "description": "Même boucle événementielle sans injection automatique : chaque agent employé peut demander une recherche documentaire sourcée dans le graphe FAB (ACL par rôle, budget borné). Le moteur exécute la recherche puis rappelle l'agent une seule fois pour décider.",
+    },
 }
 
-EVENT_PROTOCOLS: tuple[str, ...] = ("event_driven", "event_driven_rag")
-RAG_PROTOCOLS: tuple[str, ...] = ("event_driven_rag",)
+EVENT_PROTOCOLS: tuple[str, ...] = ("event_driven", "event_driven_rag", "event_driven_rag_pull")
+RAG_PROTOCOLS: tuple[str, ...] = ("event_driven_rag", "event_driven_rag_pull")
+RAG_PUSH_PROTOCOLS: tuple[str, ...] = ("event_driven_rag",)
+RAG_PULL_PROTOCOLS: tuple[str, ...] = ("event_driven_rag_pull",)
 
 PROTOCOL_ALIASES: dict[str, str] = {
     "linear": "linear",
@@ -202,6 +209,11 @@ PROTOCOL_ALIASES: dict[str, str] = {
     "rag": "event_driven_rag",
     "evenementiel_rag": "event_driven_rag",
     "événementiel_rag": "event_driven_rag",
+    "event_driven_rag_pull": "event_driven_rag_pull",
+    "event-driven-rag-pull": "event_driven_rag_pull",
+    "rag_pull": "event_driven_rag_pull",
+    "evenementiel_rag_pull": "event_driven_rag_pull",
+    "événementiel_rag_pull": "event_driven_rag_pull",
 }
 
 HYBRID_WINDOWS: tuple[int, ...] = (4, 5, 6)

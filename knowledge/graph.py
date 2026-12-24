@@ -174,7 +174,15 @@ class GraphRAGRetriever:
         roles = chunk["roles"]
         return "ALL" in roles or role.upper() in roles
 
-    def _resolve_entities(self, values: Iterable[str] | None, role: str, db: Any, turn: int) -> list[str]:
+    def _resolve_entities(
+        self,
+        values: Iterable[str] | None,
+        role: str,
+        db: Any,
+        turn: int,
+        *,
+        include_dynamic: bool = True,
+    ) -> list[str]:
         seeds: list[str] = []
         for value in values or []:
             text = str(value or "").strip()
@@ -190,7 +198,7 @@ class GraphRAGRetriever:
             for token in _tokenize(text):
                 if token in self.alias_to_node:
                     seeds.append(self.alias_to_node[token])
-        if db is not None:
+        if db is not None and include_dynamic:
             seeds.extend(self._dynamic_seeds(role, db, turn))
         return list(dict.fromkeys(seeds))
 
@@ -288,8 +296,17 @@ class GraphRAGRetriever:
         limit_chunks = max(1, int(max_chunks if max_chunks is not None else self.default_max_chunks))
         budget = max(80, int(max_tokens if max_tokens is not None else self.default_max_tokens))
         hops = max(1, min(3, int(max_hops if max_hops is not None else self.default_max_hops)))
-        seed_values = list(seeds) if seeds else self._role_base_seeds(role)
-        resolved = self._resolve_entities(seed_values, role, db, turn)
+        if seeds:
+            seed_values = list(seeds)
+        elif mode == "pull":
+            seed_values = []
+        else:
+            seed_values = self._role_base_seeds(role)
+        if mode == "pull" and query:
+            seed_values = seed_values + [query]
+        resolved = self._resolve_entities(
+            seed_values, role, db, turn, include_dynamic=(mode != "pull")
+        )
         distances = self._traverse(resolved, hops)
         weights = {node: max(0.3, 2.5 / (1 + distance)) for node, distance in distances.items()}
         query_terms = _tokenize(query)
@@ -386,6 +403,84 @@ class GraphRAGRetriever:
             max_chunks=max_chunks,
             max_tokens=max_tokens,
             max_hops=max_hops,
+        )
+
+    def retrieve_pull_requests(
+        self,
+        role: str,
+        requests: Iterable[Any],
+        *,
+        db: Any = None,
+        turn: int = 0,
+        max_chunks: int | None = None,
+        max_tokens: int | None = None,
+        max_hops: int | None = None,
+        max_requests: int = 2,
+    ) -> RetrievalResult:
+        limit_chunks = max(1, int(max_chunks if max_chunks is not None else self.default_max_chunks))
+        budget = max(80, int(max_tokens if max_tokens is not None else self.default_max_tokens))
+        hops = max(1, min(3, int(max_hops if max_hops is not None else self.default_max_hops)))
+        seed_nodes: list[str] = []
+        visited: set[str] = set()
+        queries: list[str] = []
+        candidates: dict[tuple[str, str], RetrievedChunk] = {}
+        accepted = 0
+        for raw in requests or []:
+            if accepted >= max(1, int(max_requests)):
+                break
+            if isinstance(raw, dict):
+                entity = str(raw.get("entite") or raw.get("entity") or raw.get("cible") or "").strip()
+                query = str(raw.get("requete") or raw.get("query") or raw.get("question") or "").strip()
+            else:
+                entity = ""
+                query = str(raw or "").strip()
+            if not entity and not query:
+                continue
+            accepted += 1
+            result = self.retrieve(
+                role,
+                db,
+                turn,
+                seeds=[entity] if entity else [],
+                query=query,
+                mode="pull",
+                max_chunks=limit_chunks,
+                max_tokens=budget,
+                max_hops=hops,
+            )
+            if query:
+                queries.append(query)
+            for node in result.seeds:
+                if node not in seed_nodes:
+                    seed_nodes.append(node)
+            visited.update(result.nodes_visited)
+            for chunk in result.chunks:
+                key = (chunk.doc_id, chunk.chunk_id)
+                existing = candidates.get(key)
+                if existing is None or chunk.score > existing.score:
+                    candidates[key] = chunk
+        ordered = sorted(
+            candidates.values(),
+            key=lambda chunk: (-chunk.score, chunk.doc_id, chunk.chunk_id),
+        )
+        selected: list[RetrievedChunk] = []
+        used_tokens = 0
+        for chunk in ordered:
+            if len(selected) >= limit_chunks:
+                break
+            if selected and used_tokens + chunk.tokens > budget:
+                continue
+            selected.append(chunk)
+            used_tokens += chunk.tokens
+        return RetrievalResult(
+            role=role,
+            mode="pull",
+            seeds=seed_nodes,
+            nodes_visited=sorted(visited),
+            chunks=selected,
+            query=" | ".join(queries),
+            tokens_estimate=used_tokens,
+            budget_tokens=budget,
         )
 
     def format_context(self, result: RetrievalResult) -> str:
