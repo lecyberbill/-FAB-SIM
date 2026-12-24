@@ -272,12 +272,17 @@ class ContextBuilder:
         executor: "ActionExecutor",
         max_turns: int,
         protocol: str = "linear",
+        retriever: Any = None,
+        rag_cfg: dict[str, Any] | None = None,
     ) -> None:
         self.db = db
         self.production = production
         self.executor = executor
         self.max_turns = max_turns
         self.protocol = protocol
+        self.retriever = retriever
+        self.rag_cfg = dict(rag_cfg or {})
+        self.last_retrieval: Any = None
 
     @property
     def turn(self) -> int:
@@ -387,17 +392,35 @@ class ContextBuilder:
         return "\n".join(lines)
 
     def build(self, role: str) -> str:
+        self.last_retrieval = None
         if role == "DIRECTEUR":
-            return self._build_directeur()
-        if role == "COMPTABLE":
-            return self._build_comptable()
-        if role == "VENDEUR":
-            return self._build_vendeur()
-        if role in D.WORKER_ROLES:
-            return self._build_worker(role)
-        if role == "MJ":
-            return self._build_mj(event_required=False)
-        raise ValueError(f"Rôle inconnu : {role}")
+            base = self._build_directeur()
+        elif role == "COMPTABLE":
+            base = self._build_comptable()
+        elif role == "VENDEUR":
+            base = self._build_vendeur()
+        elif role in D.WORKER_ROLES:
+            base = self._build_worker(role)
+        elif role == "MJ":
+            base = self._build_mj(event_required=False)
+        else:
+            raise ValueError(f"Rôle inconnu : {role}")
+        if (
+            self.retriever is not None
+            and self.protocol in D.RAG_PROTOCOLS
+            and role in D.AGENT_ROLES
+        ):
+            result = self.retriever.retrieve_push(
+                role,
+                self.db,
+                self.turn,
+                max_chunks=self.rag_cfg.get("max_chunks"),
+                max_tokens=self.rag_cfg.get("max_tokens"),
+                max_hops=self.rag_cfg.get("max_hops"),
+            )
+            self.last_retrieval = result
+            base = base + "\n\n" + self.retriever.format_context(result)
+        return base
 
     def _fmt_director_facts(self, turn: int) -> str:
         active = self._orders(statuses=("ACCEPTED", "IN_PRODUCTION", "LATE"), limit=80)

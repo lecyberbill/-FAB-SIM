@@ -49,12 +49,27 @@ def generate_autopsy_report(
         )
         if roles_summary:
             lines.append(f"- **Câblage par rôle :** {roles_summary}")
+    try:
+        rag_row = db.query_one(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
+            "COALESCE(SUM(tokens_estimated), 0) AS tokens FROM rag_retrievals"
+        ) or {}
+    except Exception:
+        rag_row = {}
+    rag_count = int(rag_row.get("n") or 0)
+    if rag_count:
+        rag_hits = int(rag_row.get("hits") or 0)
+        rag_tokens = int(rag_row.get("tokens") or 0)
+        lines.append(
+            f"- **Graph RAG :** {rag_count} récupération(s), {rag_hits} avec extrait(s) "
+            f"({rag_hits / rag_count * 100:.1f} %), ~{rag_tokens} tokens injectés"
+        )
     lines.append(f"- **Tours maximum configurés :** {sim_cfg.get('max_turns', 'n/a')}")
     lines.append(f"- **Probabilité d'aléa :** {float(sim_cfg.get('event_probability', 0)) * 100:.0f} %")
     protocol_id = str(sim_cfg.get("protocol", "linear") or "linear")
     protocol_info = D.PROTOCOL_MODES.get(protocol_id, {"label": protocol_id, "tagline": ""})
-    protocol_line = f"- **Protocole :** {protocol_info.get('label', protocol_id)} — {protocol_info.get('tagline', '')}"
-    if protocol_id == "event_driven":
+    protocol_line = f"- **Protocole :** {protocol_info.get('label', protocol_id)} - {protocol_info.get('tagline', '')}"
+    if protocol_id in D.EVENT_PROTOCOLS:
         mj_intervient = (sim_cfg.get("event_driven") or {}).get("mj_intervient", True)
         protocol_line += f" · Oracle régisseur : {'oui' if mj_intervient else 'non'}"
     lines.append(protocol_line)

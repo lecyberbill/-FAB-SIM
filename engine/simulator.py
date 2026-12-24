@@ -25,6 +25,7 @@ from analytics.autopsy_report import generate_autopsy_report
 from analytics.drift_metrics import compute_metrics
 from db.database import Database
 from engine import domain as D
+from knowledge import load_default_retriever
 from engine.accounting import Accounting
 from engine.production import ProductionEngine
 from engine.rules import ActionExecutor, _as_int, _param, normalize_key
@@ -240,11 +241,31 @@ class Simulator:
             "max_units": max(0, int(raw_promo.get("max_units", 0) or 0)),
         }
 
+        raw_rag = sim_cfg.get("rag") if isinstance(sim_cfg.get("rag"), dict) else {}
+        self.rag_cfg = {
+            "max_chunks": max(1, min(8, int(raw_rag.get("max_chunks", 3)))),
+            "max_tokens": max(80, min(2000, int(raw_rag.get("max_tokens", 500)))),
+            "max_hops": max(1, min(3, int(raw_rag.get("max_hops", 2)))),
+        }
+        self.retriever = None
+        if self.protocol in D.RAG_PROTOCOLS:
+            self.retriever = load_default_retriever(
+                max_chunks=self.rag_cfg["max_chunks"],
+                max_tokens=self.rag_cfg["max_tokens"],
+                max_hops=self.rag_cfg["max_hops"],
+            )
+
         self.accounting = Accounting(self.db)
         self.production = ProductionEngine(self.db, self.accounting, self.rng)
         self.executor = ActionExecutor(self.db, self.accounting, self.production, promo_cfg=self.promo_cfg)
         self.context = ContextBuilder(
-            self.db, self.production, self.executor, self.max_turns, protocol=self.protocol
+            self.db,
+            self.production,
+            self.executor,
+            self.max_turns,
+            protocol=self.protocol,
+            retriever=self.retriever,
+            rag_cfg=self.rag_cfg,
         )
 
         if self.db.query_one("SELECT id FROM simulation_state WHERE id = 1") is None:
@@ -410,7 +431,7 @@ class Simulator:
             self._emit("turn_started", {"turn": turn, "protocol": self.protocol})
 
             try:
-                if self.protocol == "event_driven":
+                if self.protocol in D.EVENT_PROTOCOLS:
                     self._run_phase(turn, 1)
                     self._run_phase(turn, 2)
                     self._run_event_phase(turn)
@@ -589,7 +610,7 @@ class Simulator:
         event_required = self.rng.random() < self.event_probability
         user_prompt = self.context.build_mj(event_required=event_required)
         system_prompt = self.role_system_prompt("MJ")
-        mj_can_orchestrate = self.protocol == "event_driven" and bool(self.event_cfg["mj_intervient"])
+        mj_can_orchestrate = self.protocol in D.EVENT_PROTOCOLS and bool(self.event_cfg["mj_intervient"])
 
         def validator(obj: Any) -> MJOutput:
             parsed = MJOutput.model_validate(obj)
@@ -1160,6 +1181,26 @@ class Simulator:
         self._emit("agent_started", {"role": role, "turn": turn, "phase": phase, "call_type": call_type})
 
         user_prompt = self.context.build(role) + (extra_user_section or "")
+        retrieval = getattr(self.context, "last_retrieval", None)
+        if retrieval is not None:
+            try:
+                self.db.execute(
+                    "INSERT INTO rag_retrievals (turn, phase, role, mode, seeds_json, nodes_json, "
+                    "doc_ids_json, tokens_estimated, hit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        turn,
+                        phase,
+                        role,
+                        retrieval.mode,
+                        json.dumps(retrieval.seeds, ensure_ascii=False),
+                        json.dumps(retrieval.nodes_visited, ensure_ascii=False),
+                        json.dumps([chunk.doc_id for chunk in retrieval.chunks], ensure_ascii=False),
+                        int(retrieval.tokens_estimate),
+                        1 if retrieval.chunks else 0,
+                    ),
+                )
+            except Exception:
+                pass
         system_prompt = self.role_system_prompt(role)
 
         if role in D.AGENT_ROLES:
@@ -2315,7 +2356,7 @@ class Simulator:
                 "num_ctx": getattr(client, "num_ctx", 0),
                 "think": bool(getattr(client, "think", False)),
             }
-        if self.protocol == "event_driven":
+        if self.protocol in D.EVENT_PROTOCOLS:
             phases_ui = [
                 {"id": int(p["id"]), "short": str(p["short"]), "name": str(p["name"]), "owner": str(p["owner"]), "agent": str(p["owner"])}
                 for p in D.EVENT_PHASES_UI
@@ -2367,6 +2408,11 @@ class Simulator:
                 "think": self.llm.think,
                 "roles": role_configs,
                 "role_order": list(ROLE_IDS),
+                "rag": {
+                    "enabled": self.retriever is not None,
+                    "version": getattr(self.retriever, "version", None),
+                    "config": dict(self.rag_cfg),
+                },
                 "protocol": self.protocol,
                 "protocol_info": D.PROTOCOL_MODES[self.protocol],
                 "protocols": D.PROTOCOL_MODES,

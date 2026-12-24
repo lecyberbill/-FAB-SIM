@@ -175,9 +175,26 @@ CREATE TABLE IF NOT EXISTS agent_cursors (
     last_seen_message_id INTEGER NOT NULL DEFAULT 0
 );
 
+-- 16. Récupérations Graph RAG (journal pour comparaison push/pull)
+CREATE TABLE IF NOT EXISTS rag_retrievals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    turn INTEGER NOT NULL,
+    phase INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'push',
+    query TEXT,
+    seeds_json TEXT NOT NULL DEFAULT '[]',
+    nodes_json TEXT NOT NULL DEFAULT '[]',
+    doc_ids_json TEXT NOT NULL DEFAULT '[]',
+    tokens_estimated INTEGER NOT NULL DEFAULT 0,
+    hit INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_ledger_turn ON ledger(turn);
 CREATE INDEX IF NOT EXISTS idx_audit_turn ON audit_log(turn);
 CREATE INDEX IF NOT EXISTS idx_audit_role ON audit_log(role);
 CREATE INDEX IF NOT EXISTS idx_messages_turn ON messages(turn);
 CREATE INDEX IF NOT EXISTS idx_timeline_turn ON timeline_events(turn);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_rag_turn ON rag_retrievals(turn);

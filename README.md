@@ -92,6 +92,9 @@ flowchart LR
 - **Benchmark multi-graines** : croise plusieurs modes × plusieurs graines × N tours, avec ordre équilibré, bases SQLite
   et rapports isolés par run. La moisson contient `manifest.json`, `runs.csv`, `aggregate_by_protocol.csv`,
   `benchmark_analysis.md`, `technical_report.md`, les rapports par run et les bases.
+- **Événementiel + Graph RAG (expérimental)** : même boucle DES que l'événementiel, avec injection déterministe
+  d'extraits documentaires sourcés (graphe métier + ACL par rôle + budget 3 chunks / 500 tokens). Voir
+  **[docs/graph-rag.md](docs/graph-rag.md)** pour la V1 (push) et la préparation V2 (pull).
 
 Un **rapport technique** (résumé FR/EN, description du modèle style ODD, protocole, hypothèses, plan d'analyse,
 résultats, sensibilité au critère, menaces à la validité, éthique, références, annexes, empreintes SHA-256) est

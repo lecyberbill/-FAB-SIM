@@ -2212,9 +2212,12 @@
       hybrid: { label: 'Hybride', tagline: '8 phases + signaux libres', description: '' },
       event_driven: { label: 'Événementiel', tagline: 'DES · file de priorité horodatée', description: '' }
     };
-    const protocolOptions = ['linear', 'hybrid', 'event_driven'].map((id) => {
+    const protocolOrder = Object.keys(protocols).length
+      ? Object.keys(protocols)
+      : ['linear', 'hybrid', 'event_driven', 'event_driven_rag'];
+    const protocolOptions = protocolOrder.map((id) => {
       const p = protocols[id] || { label: id, tagline: '' };
-      return `<option value="${id}" ${currentProtocol === id ? 'selected' : ''}>${esc(p.label || id)} — ${esc(p.tagline || '')}</option>`;
+      return `<option value="${id}" ${currentProtocol === id ? 'selected' : ''}>${esc(p.label || id)} - ${esc(p.tagline || '')}</option>`;
     }).join('');
     const mjChecked = c.event_driven?.mj_intervient !== false;
     const globalEffective = {

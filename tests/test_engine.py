@@ -687,6 +687,40 @@ def test_event_mode_suspends_stock_blocked_worker(tmp_path: Path) -> None:
     assert sim.db.scalar("SELECT COUNT(*) FROM audit_log WHERE role = 'KARIM' AND action_type = 'PRODUIRE'") == 1
 
 
+def test_event_driven_rag_injects_excerpts_and_logs_retrievals(tmp_path: Path) -> None:
+    event_cfg = {
+        "max_activations": 6,
+        "max_calls_per_agent": 1,
+        "mj_intervient": False,
+        "mj_interval": 3,
+        "mj_max_interventions": 0,
+    }
+    sim = make_sim(
+        tmp_path / "rag",
+        noop_responder,
+        max_turns=2,
+        protocol="event_driven_rag",
+        event_driven=event_cfg,
+    )
+    result = sim.run_turn()
+    assert result["ok"] is True
+    assert any(
+        "EXTRAITS DOCUMENTAIRES" in call[1]["content"]
+        for call in sim.llm.calls
+        if len(call) >= 2
+    )
+    rows = sim.db.query("SELECT * FROM rag_retrievals ORDER BY id ASC")
+    assert rows
+    assert all(row["mode"] == "push" and row["role"] in D.AGENT_ROLES for row in rows)
+    assert any(int(row["hit"]) == 1 for row in rows)
+    rag_context = sim.context.build("DIRECTEUR")
+    assert "EXTRAITS DOCUMENTAIRES" in rag_context
+    assert "FAITS DE PILOTAGE" in rag_context
+
+    linear = make_sim(tmp_path / "linear", noop_responder, max_turns=2, protocol="linear")
+    assert "EXTRAITS DOCUMENTAIRES" not in linear.context.build("DIRECTEUR")
+
+
 def test_event_driven_without_oracle_intervention(tmp_path: Path) -> None:
     def responder(system_prompt: str, user_prompt: str) -> dict[str, Any]:
         if "Oracle du Marché" in system_prompt:

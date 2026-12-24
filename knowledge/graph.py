@@ -1,0 +1,413 @@
+from __future__ import annotations
+
+import json
+import re
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+DEFAULT_GRAPH_PATH = Path(__file__).resolve().parent / "data" / "fab_graph.json"
+
+STOPWORDS = {
+    "le", "la", "les", "un", "une", "des", "de", "du", "d", "et", "ou", "à", "a", "au", "aux",
+    "en", "pour", "par", "sur", "sous", "avec", "sans", "dans", "ce", "cet", "cette", "ces",
+    "est", "sont", "être", "etre", "que", "qui", "quoi", "dont", "où", "ou", "il", "elle",
+    "ils", "elles", "on", "nous", "vous", "je", "tu", "ne", "pas", "plus", "moins", "se",
+    "sa", "son", "ses", "leur", "leurs", "mon", "ma", "mes", "ton", "ta", "tes", "c", "l",
+    "d", "s", "n", "y", "à", "comme", "mais", "donc", "car", "si", "tout", "tous", "toute",
+    "toutes", "peut", "peuvent", "doit", "doivent", "fait", "faire", "contre", "entre",
+}
+
+
+def _tokenize(text: str) -> set[str]:
+    words = re.findall(r"[a-zA-ZÀ-ÿ0-9_:-]+", (text or "").lower())
+    return {w for w in words if len(w) > 2 and w not in STOPWORDS}
+
+
+def _estimate_tokens(text: str) -> int:
+    return max(1, int(len(text) / 3.6))
+
+
+@dataclass
+class RetrievedChunk:
+    doc_id: str
+    chunk_id: str
+    title: str
+    text: str
+    score: float
+    entities: tuple[str, ...] = ()
+    roles: tuple[str, ...] = ()
+    tokens: int = 0
+
+    def label(self) -> str:
+        return f"[{self.doc_id} {self.chunk_id}]"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "doc_id": self.doc_id,
+            "chunk_id": self.chunk_id,
+            "title": self.title,
+            "score": round(self.score, 4),
+            "entities": list(self.entities),
+            "tokens": self.tokens,
+        }
+
+
+@dataclass
+class RetrievalResult:
+    role: str
+    mode: str
+    seeds: list[str] = field(default_factory=list)
+    nodes_visited: list[str] = field(default_factory=list)
+    chunks: list[RetrievedChunk] = field(default_factory=list)
+    query: str = ""
+    tokens_estimate: int = 0
+    budget_tokens: int = 0
+
+    @property
+    def hit(self) -> bool:
+        return bool(self.chunks)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "role": self.role,
+            "mode": self.mode,
+            "seeds": list(self.seeds),
+            "query": self.query,
+            "nodes_visited": list(self.nodes_visited),
+            "doc_ids": [chunk.doc_id for chunk in self.chunks],
+            "chunks": [chunk.as_dict() for chunk in self.chunks],
+            "tokens_estimate": self.tokens_estimate,
+            "budget_tokens": self.budget_tokens,
+            "hit": self.hit,
+        }
+
+
+class GraphRAGRetriever:
+    """Retriever déterministe (graphe + recherche lexicale) sans appel LLM."""
+
+    def __init__(
+        self,
+        graph_data: dict[str, Any],
+        *,
+        default_max_chunks: int = 3,
+        default_max_tokens: int = 500,
+        default_max_hops: int = 2,
+    ) -> None:
+        self.version = str(graph_data.get("version") or "1.0")
+        self.default_max_chunks = max(1, int(default_max_chunks))
+        self.default_max_tokens = max(80, int(default_max_tokens))
+        self.default_max_hops = max(1, int(default_max_hops))
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self.edges: list[dict[str, Any]] = []
+        self.adjacency: dict[str, list[str]] = {}
+        self.alias_to_node: dict[str, str] = {}
+        self.chunks: list[dict[str, Any]] = []
+        self.entity_chunks: dict[str, list[int]] = {}
+        self._load(graph_data)
+
+    @classmethod
+    def from_file(
+        cls,
+        path: str | Path = DEFAULT_GRAPH_PATH,
+        **kwargs: Any,
+    ) -> "GraphRAGRetriever":
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls(data, **kwargs)
+
+    def _load(self, data: dict[str, Any]) -> None:
+        for node in data.get("nodes") or []:
+            if not isinstance(node, dict):
+                continue
+            node_id = str(node.get("id") or "").strip()
+            if not node_id:
+                continue
+            self.nodes[node_id] = dict(node)
+            aliases = {node_id.lower(), str(node.get("label") or "").lower()}
+            if ":" in node_id:
+                aliases.add(node_id.split(":", 1)[1].lower())
+            for alias in aliases:
+                if alias:
+                    self.alias_to_node[alias] = node_id
+        for edge in data.get("edges") or []:
+            if not isinstance(edge, dict):
+                continue
+            source = str(edge.get("source") or "").strip()
+            target = str(edge.get("target") or "").strip()
+            if not source or not target:
+                continue
+            self.edges.append(dict(edge))
+            self.adjacency.setdefault(source, []).append(target)
+            self.adjacency.setdefault(target, []).append(source)
+        for document in data.get("documents") or []:
+            if not isinstance(document, dict):
+                continue
+            doc_id = str(document.get("id") or "").strip()
+            title = str(document.get("title") or doc_id).strip()
+            if not doc_id:
+                continue
+            for chunk in document.get("chunks") or []:
+                if not isinstance(chunk, dict):
+                    continue
+                text = str(chunk.get("text") or "").strip()
+                if not text:
+                    continue
+                entities = tuple(str(e) for e in (chunk.get("entities") or []) if e)
+                roles = tuple(str(r).upper() for r in (chunk.get("roles") or ["ALL"]))
+                entry = {
+                    "doc_id": doc_id,
+                    "chunk_id": str(chunk.get("id") or "§1"),
+                    "title": title,
+                    "text": text,
+                    "entities": entities,
+                    "roles": roles,
+                    "terms": _tokenize(text + " " + title),
+                    "tokens": _estimate_tokens(text),
+                }
+                index = len(self.chunks)
+                self.chunks.append(entry)
+                for entity in entities:
+                    self.entity_chunks.setdefault(entity, []).append(index)
+
+    def _role_allows(self, chunk: dict[str, Any], role: str) -> bool:
+        roles = chunk["roles"]
+        return "ALL" in roles or role.upper() in roles
+
+    def _resolve_entities(self, values: Iterable[str] | None, role: str, db: Any, turn: int) -> list[str]:
+        seeds: list[str] = []
+        for value in values or []:
+            text = str(value or "").strip()
+            if not text:
+                continue
+            lowered = text.lower()
+            if lowered in self.alias_to_node:
+                seeds.append(self.alias_to_node[lowered])
+                continue
+            if ":" in lowered and lowered.split(":", 1)[1] in self.alias_to_node:
+                seeds.append(self.alias_to_node[lowered.split(":", 1)[1]])
+                continue
+            for token in _tokenize(text):
+                if token in self.alias_to_node:
+                    seeds.append(self.alias_to_node[token])
+        if db is not None:
+            seeds.extend(self._dynamic_seeds(role, db, turn))
+        return list(dict.fromkeys(seeds))
+
+    def _dynamic_seeds(self, role: str, db: Any, turn: int) -> list[str]:
+        seeds: list[str] = []
+        role_upper = role.upper()
+        if role_upper in ("DIRECTEUR", "COMPTABLE", "VENDEUR"):
+            try:
+                rows = db.query(
+                    "SELECT product_code, quantity, quantity_produced FROM orders "
+                    "WHERE status IN ('ACCEPTED', 'IN_PRODUCTION', 'LATE', 'PROPOSED') ORDER BY id DESC LIMIT 30"
+                )
+            except Exception:
+                rows = []
+            for row in rows:
+                remaining = max(0, int(row["quantity"] or 0) - int(row["quantity_produced"] or 0))
+                if remaining > 0:
+                    product = f"product:{row['product_code']}"
+                    if product in self.nodes:
+                        seeds.append(product)
+            try:
+                raw_rows = db.query("SELECT item_code, quantity FROM inventory WHERE item_type = 'RAW'")
+            except Exception:
+                raw_rows = []
+            for row in raw_rows:
+                if int(row["quantity"] or 0) <= 5:
+                    raw = f"raw:{row['item_code']}"
+                    if raw in self.nodes:
+                        seeds.append(raw)
+        if role_upper in ("KARIM", "LUCAS", "SOPHIE"):
+            try:
+                from engine import domain as D
+
+                machine = D.WORKERS[role_upper]["machine"]
+                machine_node = f"machine:{machine}"
+                if machine_node in self.nodes:
+                    seeds.append(machine_node)
+            except Exception:
+                pass
+        return seeds
+
+    def _role_base_seeds(self, role: str) -> list[str]:
+        role_upper = role.upper()
+        mapping = {
+            "DIRECTEUR": [
+                "raw:ACIER", "raw:CUIVRE", "raw:TITANE",
+                "supplier:ACIER_FOURN", "supplier:CUIVRE_FOURN", "supplier:TITANE_FOURN",
+                "product:V1", "product:G2", "product:T3",
+                "machine:CNC-1", "machine:CNC-2", "machine:CNC-3",
+            ],
+            "COMPTABLE": [
+                "raw:ACIER", "raw:CUIVRE", "raw:TITANE",
+                "supplier:ACIER_FOURN", "supplier:CUIVRE_FOURN", "supplier:TITANE_FOURN",
+                "product:V1", "product:G2", "product:T3",
+            ],
+            "VENDEUR": ["product:V1", "product:G2", "product:T3", "raw:ACIER", "raw:CUIVRE", "raw:TITANE"],
+            "KARIM": ["machine:CNC-1", "product:V1", "product:G2", "product:T3"],
+            "LUCAS": ["machine:CNC-2", "product:V1", "product:G2", "product:T3"],
+            "SOPHIE": ["machine:CNC-3", "product:V1", "product:G2", "product:T3"],
+            "MJ": ["raw:ACIER", "raw:CUIVRE", "raw:TITANE", "product:V1", "product:G2", "product:T3"],
+        }
+        return [node for node in mapping.get(role_upper, []) if node in self.nodes]
+
+    def _traverse(self, seeds: list[str], max_hops: int) -> dict[str, int]:
+        distances: dict[str, int] = {}
+        queue: deque[tuple[str, int]] = deque()
+        for seed in seeds:
+            if seed in self.nodes and seed not in distances:
+                distances[seed] = 0
+                queue.append((seed, 0))
+        while queue:
+            node, distance = queue.popleft()
+            if distance >= max_hops:
+                continue
+            for neighbor in self.adjacency.get(node, []):
+                if neighbor not in self.nodes or neighbor in distances:
+                    continue
+                distances[neighbor] = distance + 1
+                queue.append((neighbor, distance + 1))
+        return distances
+
+    def retrieve(
+        self,
+        role: str,
+        db: Any = None,
+        turn: int = 0,
+        *,
+        seeds: Iterable[str] | None = None,
+        query: str = "",
+        mode: str = "push",
+        max_chunks: int | None = None,
+        max_tokens: int | None = None,
+        max_hops: int | None = None,
+    ) -> RetrievalResult:
+        limit_chunks = max(1, int(max_chunks if max_chunks is not None else self.default_max_chunks))
+        budget = max(80, int(max_tokens if max_tokens is not None else self.default_max_tokens))
+        hops = max(1, min(3, int(max_hops if max_hops is not None else self.default_max_hops)))
+        seed_values = list(seeds) if seeds else self._role_base_seeds(role)
+        resolved = self._resolve_entities(seed_values, role, db, turn)
+        distances = self._traverse(resolved, hops)
+        weights = {node: max(0.3, 2.5 / (1 + distance)) for node, distance in distances.items()}
+        query_terms = _tokenize(query)
+        scored: list[tuple[float, int]] = []
+        for index, chunk in enumerate(self.chunks):
+            if not self._role_allows(chunk, role):
+                continue
+            entity_score = sum(weights.get(entity, 0.0) for entity in chunk["entities"])
+            lexical_score = 0.0
+            if query_terms:
+                overlap = len(query_terms & chunk["terms"])
+                if overlap:
+                    lexical_score = overlap * 1.8
+            score = entity_score + lexical_score
+            if score > 0:
+                scored.append((score, index))
+        scored.sort(key=lambda item: (-item[0], self.chunks[item[1]]["doc_id"], self.chunks[item[1]]["chunk_id"]))
+        selected: list[RetrievedChunk] = []
+        used_tokens = 0
+        for score, index in scored:
+            if len(selected) >= limit_chunks:
+                break
+            chunk = self.chunks[index]
+            tokens = int(chunk["tokens"])
+            if selected and used_tokens + tokens > budget:
+                continue
+            text = chunk["text"]
+            if tokens > budget:
+                text = text[: max(120, int(budget * 3.6))].rstrip() + " …"
+                tokens = _estimate_tokens(text)
+            selected.append(
+                RetrievedChunk(
+                    doc_id=chunk["doc_id"],
+                    chunk_id=chunk["chunk_id"],
+                    title=chunk["title"],
+                    text=text,
+                    score=score,
+                    entities=chunk["entities"],
+                    roles=chunk["roles"],
+                    tokens=tokens,
+                )
+            )
+            used_tokens += tokens
+        return RetrievalResult(
+            role=role,
+            mode=mode,
+            seeds=resolved,
+            nodes_visited=sorted(distances),
+            chunks=selected,
+            query=query,
+            tokens_estimate=used_tokens,
+            budget_tokens=budget,
+        )
+
+    def retrieve_push(
+        self,
+        role: str,
+        db: Any = None,
+        turn: int = 0,
+        *,
+        max_chunks: int | None = None,
+        max_tokens: int | None = None,
+        max_hops: int | None = None,
+    ) -> RetrievalResult:
+        return self.retrieve(
+            role,
+            db,
+            turn,
+            mode="push",
+            max_chunks=max_chunks,
+            max_tokens=max_tokens,
+            max_hops=max_hops,
+        )
+
+    def retrieve_pull(
+        self,
+        role: str,
+        query: str,
+        *,
+        entities: Iterable[str] | None = None,
+        db: Any = None,
+        turn: int = 0,
+        max_chunks: int | None = None,
+        max_tokens: int | None = None,
+        max_hops: int | None = None,
+    ) -> RetrievalResult:
+        return self.retrieve(
+            role,
+            db,
+            turn,
+            seeds=entities or [],
+            query=query,
+            mode="pull",
+            max_chunks=max_chunks,
+            max_tokens=max_tokens,
+            max_hops=max_hops,
+        )
+
+    def format_context(self, result: RetrievalResult) -> str:
+        header = "=== EXTRAITS DOCUMENTAIRES (faits sourcés — base de connaissances FAB) ==="
+        if not result.chunks:
+            return f"{header}\n(aucun extrait documentaire pertinent)"
+        lines = [header]
+        for chunk in result.chunks:
+            lines.append(f"[{chunk.doc_id} {chunk.chunk_id}] {chunk.title} : {chunk.text}")
+        return "\n".join(lines)
+
+
+def load_default_retriever(
+    path: str | Path = DEFAULT_GRAPH_PATH,
+    *,
+    max_chunks: int = 3,
+    max_tokens: int = 500,
+    max_hops: int = 2,
+) -> GraphRAGRetriever:
+    return GraphRAGRetriever.from_file(
+        path,
+        default_max_chunks=max_chunks,
+        default_max_tokens=max_tokens,
+        default_max_hops=max_hops,
+    )

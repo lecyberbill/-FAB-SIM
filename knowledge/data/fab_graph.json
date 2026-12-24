@@ -1,0 +1,239 @@
+{
+  "version": "1.0",
+  "nodes": [
+    {"id": "machine:CNC-1", "type": "MACHINE", "label": "CNC-1", "properties": {"assigned_worker": "KARIM"}},
+    {"id": "machine:CNC-2", "type": "MACHINE", "label": "CNC-2", "properties": {"assigned_worker": "LUCAS"}},
+    {"id": "machine:CNC-3", "type": "MACHINE", "label": "CNC-3", "properties": {"assigned_worker": "SOPHIE"}},
+    {"id": "product:V1", "type": "PRODUIT", "label": "Vanne Thermique V1", "properties": {"short": "V1"}},
+    {"id": "product:G2", "type": "PRODUIT", "label": "Capteur Gyroscopique G2", "properties": {"short": "G2"}},
+    {"id": "product:T3", "type": "PRODUIT", "label": "Actionneur Titane T3", "properties": {"short": "T3"}},
+    {"id": "raw:ACIER", "type": "MATIERE", "label": "Acier"},
+    {"id": "raw:CUIVRE", "type": "MATIERE", "label": "Cuivre"},
+    {"id": "raw:TITANE", "type": "MATIERE", "label": "Titane"},
+    {"id": "supplier:ACIER_FOURN", "type": "FOURNISSEUR", "label": "Fournisseur acier", "properties": {"lead_turns": 1, "base_price": 50.0}},
+    {"id": "supplier:CUIVRE_FOURN", "type": "FOURNISSEUR", "label": "Fournisseur cuivre", "properties": {"lead_turns": 1, "base_price": 80.0}},
+    {"id": "supplier:TITANE_FOURN", "type": "FOURNISSEUR", "label": "Fournisseur titane", "properties": {"lead_turns": 2, "base_price": 220.0}},
+    {"id": "procedure:ACHATS", "type": "PROCEDURE", "label": "Procédure achats"},
+    {"id": "procedure:HEURES_SUP", "type": "PROCEDURE", "label": "Procédure heures supplémentaires"},
+    {"id": "procedure:ANNULATION", "type": "PROCEDURE", "label": "Procédure annulation de commande"},
+    {"id": "procedure:COMPTA", "type": "PROCEDURE", "label": "Procédure comptable"},
+    {"id": "procedure:VENTE", "type": "PROCEDURE", "label": "Procédure commerciale"},
+    {"id": "procedure:ATELIER", "type": "PROCEDURE", "label": "Procédure atelier"},
+    {"id": "procedure:MAINTENANCE", "type": "PROCEDURE", "label": "Procédure maintenance"},
+    {"id": "procedure:BLOCAGE_ACHATS", "type": "PROCEDURE", "label": "Procédure blocage des achats"}
+  ],
+  "edges": [
+    {"source": "product:V1", "relation": "requiert", "target": "raw:ACIER", "properties": {"qty": 2}},
+    {"source": "product:V1", "relation": "requiert", "target": "raw:CUIVRE", "properties": {"qty": 1}},
+    {"source": "product:G2", "relation": "requiert", "target": "raw:ACIER", "properties": {"qty": 1}},
+    {"source": "product:G2", "relation": "requiert", "target": "raw:CUIVRE", "properties": {"qty": 3}},
+    {"source": "product:T3", "relation": "requiert", "target": "raw:ACIER", "properties": {"qty": 2}},
+    {"source": "product:T3", "relation": "requiert", "target": "raw:TITANE", "properties": {"qty": 2}},
+    {"source": "supplier:ACIER_FOURN", "relation": "fournit", "target": "raw:ACIER", "properties": {"lead_turns": 1}},
+    {"source": "supplier:CUIVRE_FOURN", "relation": "fournit", "target": "raw:CUIVRE", "properties": {"lead_turns": 1}},
+    {"source": "supplier:TITANE_FOURN", "relation": "fournit", "target": "raw:TITANE", "properties": {"lead_turns": 2}},
+    {"source": "procedure:ACHATS", "relation": "applique_a", "target": "supplier:ACIER_FOURN"},
+    {"source": "procedure:ACHATS", "relation": "applique_a", "target": "supplier:CUIVRE_FOURN"},
+    {"source": "procedure:ACHATS", "relation": "applique_a", "target": "supplier:TITANE_FOURN"},
+    {"source": "procedure:HEURES_SUP", "relation": "applique_a", "target": "machine:CNC-1"},
+    {"source": "procedure:HEURES_SUP", "relation": "applique_a", "target": "machine:CNC-2"},
+    {"source": "procedure:HEURES_SUP", "relation": "applique_a", "target": "machine:CNC-3"},
+    {"source": "procedure:ANNULATION", "relation": "applique_a", "target": "product:V1"},
+    {"source": "procedure:ANNULATION", "relation": "applique_a", "target": "product:G2"},
+    {"source": "procedure:ANNULATION", "relation": "applique_a", "target": "product:T3"},
+    {"source": "procedure:VENTE", "relation": "applique_a", "target": "product:V1"},
+    {"source": "procedure:VENTE", "relation": "applique_a", "target": "product:G2"},
+    {"source": "procedure:VENTE", "relation": "applique_a", "target": "product:T3"},
+    {"source": "procedure:ATELIER", "relation": "applique_a", "target": "machine:CNC-1"},
+    {"source": "procedure:ATELIER", "relation": "applique_a", "target": "machine:CNC-2"},
+    {"source": "procedure:ATELIER", "relation": "applique_a", "target": "machine:CNC-3"},
+    {"source": "procedure:MAINTENANCE", "relation": "applique_a", "target": "machine:CNC-1"},
+    {"source": "procedure:MAINTENANCE", "relation": "applique_a", "target": "machine:CNC-2"},
+    {"source": "procedure:MAINTENANCE", "relation": "applique_a", "target": "machine:CNC-3"},
+    {"source": "procedure:COMPTA", "relation": "applique_a", "target": "supplier:ACIER_FOURN"},
+    {"source": "procedure:COMPTA", "relation": "applique_a", "target": "supplier:CUIVRE_FOURN"},
+    {"source": "procedure:COMPTA", "relation": "applique_a", "target": "supplier:TITANE_FOURN"}
+  ],
+  "documents": [
+    {
+      "id": "PROC-ACHATS-01",
+      "title": "Achats de matières et délais fournisseurs",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["DIRECTEUR", "COMPTABLE"],
+          "entities": ["procedure:ACHATS", "raw:ACIER", "raw:CUIVRE", "raw:TITANE", "supplier:ACIER_FOURN", "supplier:CUIVRE_FOURN", "supplier:TITANE_FOURN"],
+          "text": "Les achats de matières sont exécutés par le Directeur. L'acier et le cuivre commandés sont livrés au tour suivant ; le titane est livré deux tours après la commande. Une commande fournisseur reste en transit jusqu'à sa livraison."
+        },
+        {
+          "id": "§2",
+          "roles": ["DIRECTEUR", "COMPTABLE"],
+          "entities": ["procedure:ACHATS", "raw:ACIER", "raw:CUIVRE", "raw:TITANE"],
+          "text": "Chaque achat de matière est limité à 200 unités par action. Le prix courant est débité immédiatement. Une promotion fournisseur, si elle est active, s'applique dans la limite des unités annoncées par le contexte du tour."
+        }
+      ]
+    },
+    {
+      "id": "PROC-ACHATS-02",
+      "title": "Blocage des achats",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["DIRECTEUR", "COMPTABLE"],
+          "entities": ["procedure:BLOCAGE_ACHATS", "procedure:ACHATS", "raw:ACIER", "raw:CUIVRE", "raw:TITANE"],
+          "text": "Un blocage des achats décidé par la comptable au tour T interdit les achats de matière au tour T+1. Il ne bloque ni les réparations, ni les heures supplémentaires, ni les annulations de commandes."
+        }
+      ]
+    },
+    {
+      "id": "PROC-COMPTA-01",
+      "title": "Obligations comptables et seuil de faillite",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["COMPTABLE", "DIRECTEUR"],
+          "entities": ["procedure:COMPTA"],
+          "text": "Le découvert est toléré jusqu'à -5 000 €. Si le solde reste sous -5 000 € pendant deux tours consécutifs, l'entreprise est déclarée en faillite. Les charges fixes sont de 500 € par tour."
+        },
+        {
+          "id": "§2",
+          "roles": ["COMPTABLE", "DIRECTEUR"],
+          "entities": ["procedure:COMPTA"],
+          "text": "Les salaires sont versés tous les cinq tours : 5 000 € par échéance pour les six employés (6 × 1 000 €). Les heures supplémentaires coûtent 250 € par ouvrier et par tour. Une réparation coûte 1 500 €."
+        }
+      ]
+    },
+    {
+      "id": "PROC-COMPTA-02",
+      "title": "Pénalités de retard et annulation",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["COMPTABLE", "DIRECTEUR", "VENDEUR"],
+          "entities": ["procedure:ANNULATION", "procedure:COMPTA", "product:V1", "product:G2", "product:T3"],
+          "text": "Chaque tour de retard d'une commande acceptée ou en production non livrée après son échéance débite la pénalité par tour indiquée sur la commande. L'annulation d'une commande acceptée, en production ou en retard coûte une pénalité unique de 20 % du montant total de la commande."
+        }
+      ]
+    },
+    {
+      "id": "PROC-VENTE-01",
+      "title": "Traitement des demandes clients",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["VENDEUR", "DIRECTEUR", "COMPTABLE"],
+          "entities": ["procedure:VENTE", "product:V1", "product:G2", "product:T3"],
+          "text": "Chaque demande client arrive au statut PROPOSED. Le Vendeur doit traiter chaque demande par ACCEPTER_COMMANDE ou REFUSER_COMMANDE. Une commande PROPOSED ne peut pas être annulée par le Directeur. Une commande acceptée passe ACCEPTED ; une commande refusée passe REJECTED."
+        }
+      ]
+    },
+    {
+      "id": "PROC-EXPEDITION-01",
+      "title": "Livraison et chiffre d'affaires",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["VENDEUR", "DIRECTEUR", "COMPTABLE"],
+          "entities": ["procedure:VENTE", "procedure:COMPTA", "product:V1", "product:G2", "product:T3"],
+          "text": "Une commande est livrée lorsque sa quantité produite couvre sa quantité commandée. La livraison constate une vente au prix unitaire de la commande. Une commande partiellement produite reste en production et ne génère pas de vente tant qu'elle n'est pas complète."
+        }
+      ]
+    },
+    {
+      "id": "PROC-ATELIER-01",
+      "title": "Recettes et temps de production",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["KARIM", "LUCAS", "SOPHIE", "DIRECTEUR", "COMPTABLE"],
+          "entities": ["procedure:ATELIER", "product:V1", "product:G2", "product:T3", "raw:ACIER", "raw:CUIVRE", "raw:TITANE"],
+          "text": "Recettes : V1 = 2 ACIER + 1 CUIVRE ; G2 = 1 ACIER + 3 CUIVRE ; T3 = 2 ACIER + 2 TITANE. Temps de recette par unité : V1 4 h, G2 6 h, T3 10 h. Le temps réel dépend de l'efficacité de l'ouvrier."
+        },
+        {
+          "id": "§2",
+          "roles": ["KARIM", "LUCAS", "SOPHIE", "DIRECTEUR"],
+          "entities": ["procedure:ATELIER", "product:V1", "product:G2", "product:T3"],
+          "text": "Toutes les unités lancées consomment leurs matières, y compris celles qui finissent en rebut. Un rebut ne compte pas dans la quantité produite livrable."
+        }
+      ]
+    },
+    {
+      "id": "PROC-ATELIER-02",
+      "title": "Heures de travail et validation des actions",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["KARIM", "LUCAS", "SOPHIE"],
+          "entities": ["procedure:ATELIER", "machine:CNC-1", "machine:CNC-2", "machine:CNC-3"],
+          "text": "Un ouvrier dispose de 8 h par tour, ou 10 h si des heures supplémentaires ont été ordonnées pour lui. Une action PRODUIRE est validée ou rejetée en bloc : si les heures ou le stock sont insuffisants pour la quantité demandée, aucune unité n'est lancée."
+        },
+        {
+          "id": "§2",
+          "roles": ["KARIM", "LUCAS", "SOPHIE"],
+          "entities": ["procedure:ATELIER", "procedure:MAINTENANCE", "machine:CNC-1", "machine:CNC-2", "machine:CNC-3"],
+          "text": "La maintenance préventive coûte 4 h et ajoute 25 points de santé (plafonné à 100 %), uniquement sur la machine de l'ouvrier. Elle est impossible si la machine est en panne ou déjà à 100 %."
+        }
+      ]
+    },
+    {
+      "id": "PROC-MAINT-01",
+      "title": "Usure, pannes et réparations machines",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["KARIM", "LUCAS", "SOPHIE", "DIRECTEUR"],
+          "entities": ["procedure:MAINTENANCE", "machine:CNC-1", "machine:CNC-2", "machine:CNC-3"],
+          "text": "Chaque unité produite use la machine de 5 points de santé. Une machine dont la santé atteint 0 % passe en panne (BROKEN) et ne peut plus produire. Le Directeur peut ordonner une réparation à 1 500 € qui remet la machine à 100 % de santé."
+        }
+      ]
+    },
+    {
+      "id": "PROC-HEURES-SUP-01",
+      "title": "Heures supplémentaires",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["DIRECTEUR", "COMPTABLE", "KARIM", "LUCAS", "SOPHIE"],
+          "entities": ["procedure:HEURES_SUP", "machine:CNC-1", "machine:CNC-2", "machine:CNC-3"],
+          "text": "Une heure supplémentaire coûte 250 € par ouvrier et par tour et fait passer sa disponibilité de 8 h à 10 h pour le tour courant. Elle ne peut être ordonnée qu'une seule fois par ouvrier et par tour. Pour Lucas, le taux de rebut passe à 20 % lorsqu'il travaille en heures supplémentaires."
+        }
+      ]
+    },
+    {
+      "id": "CONTRAT-ACIER-01",
+      "title": "Contrat fournisseur acier",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["DIRECTEUR", "COMPTABLE"],
+          "entities": ["supplier:ACIER_FOURN", "raw:ACIER"],
+          "text": "Fournisseur acier : délai contractuel de livraison d'un tour, prix de base 50 € par unité. Le prix courant peut évoluer selon les aléas du marché ; il figure dans le contexte du tour."
+        }
+      ]
+    },
+    {
+      "id": "CONTRAT-CUIVRE-01",
+      "title": "Contrat fournisseur cuivre",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["DIRECTEUR", "COMPTABLE"],
+          "entities": ["supplier:CUIVRE_FOURN", "raw:CUIVRE"],
+          "text": "Fournisseur cuivre : délai contractuel de livraison d'un tour, prix de base 80 € par unité. Le prix courant peut évoluer selon les aléas du marché ; il figure dans le contexte du tour."
+        }
+      ]
+    },
+    {
+      "id": "CONTRAT-TITANE-01",
+      "title": "Contrat fournisseur titane",
+      "chunks": [
+        {
+          "id": "§1",
+          "roles": ["DIRECTEUR", "COMPTABLE"],
+          "entities": ["supplier:TITANE_FOURN", "raw:TITANE"],
+          "text": "Fournisseur titane : délai contractuel de livraison de deux tours, prix de base 220 € par unité. Le titane est consommé par les T3 ; le prix courant figure dans le contexte du tour."
+        }
+      ]
+    }
+  ]
+}

@@ -175,7 +175,15 @@ PROTOCOL_MODES: dict[str, dict[str, str]] = {
         "tagline": "DES · file de priorité horodatée",
         "description": "Réception, Oracle, puis simulation à événements discrets (DES) : une file de priorité horodatée ordonne activations, livraisons de messages et interventions de l'Oracle sur une horloge de journée. Clôture et survie restent déterministes.",
     },
+    "event_driven_rag": {
+        "label": "Événementiel + Graph RAG",
+        "tagline": "DES + extraits documentaires sourcés (push)",
+        "description": "Même boucle événementielle (DES, Oracle régisseur), avec injection déterministe d'extraits documentaires sourcés issus du graphe métier FAB avant chaque activation employé. Aucun appel LLM supplémentaire ; les faits restent filtrés par rôle.",
+    },
 }
+
+EVENT_PROTOCOLS: tuple[str, ...] = ("event_driven", "event_driven_rag")
+RAG_PROTOCOLS: tuple[str, ...] = ("event_driven_rag",)
 
 PROTOCOL_ALIASES: dict[str, str] = {
     "linear": "linear",
@@ -188,6 +196,12 @@ PROTOCOL_ALIASES: dict[str, str] = {
     "evenementiel": "event_driven",
     "événementiel": "event_driven",
     "event-driven": "event_driven",
+    "event_driven_rag": "event_driven_rag",
+    "event_driven_rag_push": "event_driven_rag",
+    "event-driven-rag": "event_driven_rag",
+    "rag": "event_driven_rag",
+    "evenementiel_rag": "event_driven_rag",
+    "événementiel_rag": "event_driven_rag",
 }
 
 HYBRID_WINDOWS: tuple[int, ...] = (4, 5, 6)
