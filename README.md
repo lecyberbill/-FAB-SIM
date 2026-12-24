@@ -7,6 +7,7 @@
 > **Fonderie & Automates Boréal** — un banc d'essai pour étudier les **modes de gouvernance entre agents LLM**.
 >
 > *Le casting est loufoque. Le protocole, lui, est sérieux.*
+<img width="1678" height="1009" alt="image" src="https://github.com/user-attachments/assets/d7ecc8a3-1d15-4076-a949-a700e2d8a2ab" />
 
 FAB-SIM n'est pas un jeu de gestion : c'est un **simulateur de gouvernance agentique**.
 Six agents propulsés par des modèles de langage dirigent une PME industrielle fictive, mais ils ne peuvent jamais
