@@ -84,6 +84,8 @@ flowchart LR
 
 > Guide détaillé avec les schémas des trois modes, la matrice d'asymétrie et les règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
+>
+> **[docs/run-20261224-rag-pull.md](docs/run-20261224-rag-pull.md)** — résumé commenté du dernier run Graph RAG pull.
 
 ### Modes d'expérimentation
 
@@ -196,6 +198,9 @@ et prend un malin plaisir à déclencher une tempête sur le titane juste avant 
 
 - Interface web « salle de contrôle » : KPI, cycle des 8 phases, flux en direct SSE, portraits SVG animés,
   trésorerie, machines, stocks, commandes, grand livre, audit, messages, autopsie.
+- **Vue usine isométrique** (canvas 2D, bouton « Voir l'usine ») : atelier CNC animé, ouvriers et Oracle,
+  stock matières/produits, expédition, fil des échanges à gauche avec portraits et couleurs des rôles,
+  sans impact sur le moteur déterministe. Voir **[docs/vue-usine.md](docs/vue-usine.md)**.
 - Six agents isolés + Oracle, avec contextes asymétriques.
 - Moteur SQLite : grand livre append-only, inventaire, commandes, machines, créances, événements du monde,
   timeline, appels LLM, audit immuable.
@@ -204,7 +209,9 @@ et prend un malin plaisir à déclencher une tempête sur le titane juste avant 
 - Promotions fournisseurs planifiées, exposées comme faits du marché (aucun ordre d'achat n'est donné aux agents).
 - **Fournisseurs LLM** : Ollama, OpenAI, DeepSeek, Anthropic (Claude), Google Gemini, OpenRouter, Mistral, xAI,
   compatible OpenAI personnalisé. Bouton « Tester la connexion » dans les réglages.
-- Rapports : autopsie par run, analyse comparative, rapport technique avec méthode scientifique.
+- **Rapports datés et non écrasés** : chaque run terminé écrit
+  `rapports/autopsie_<AAAAMMJJ-HHMMSS>_<protocole>_<modele>_s<graine>.md` (suffixe si besoin), en plus de
+  l'analyse comparative et du rapport technique. Relancer une simulation ne supprime plus les rapports précédents.
 
 > Le fournisseur et le modèle sont actuellement **globaux à une simulation**. Le câblage rôle par rôle
 > (par exemple Directeur sur Claude, ouvriers sur un modèle local) est une extension naturelle prévue.
@@ -299,6 +306,9 @@ locaux et ignorés par Git.
 - Une étude pilote à 3 graines n'a pas de puissance statistique : elle sert à construire la méthode, pas à trancher.
 - Pour une publication confirmatoire : plus de graines, plusieurs modèles open-weight locaux, critère principal
   pré-spécifié, archivage des prompts, du digest modèle et des artefacts.
+- **Biais anthropomorphiques observés** : l'Oracle du Marché peut glisser vers un ton paternaliste ou
+  arrangeant (« laissons le Directeur respirer », « le marché reprend confiance »), même si le tirage des
+  aléas reste piloté par le moteur. Voir **[docs/observation-biais-oracle.md](docs/observation-biais-oracle.md)**.
 
 ---
 

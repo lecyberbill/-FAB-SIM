@@ -610,6 +610,11 @@ class SimulationManager:
                 entry["marathon_id"] = self._marathon.get("cycle_id")
                 entry["marathon_turns_per_mode"] = self._marathon.get("turns_per_mode")
                 entry["marathon_index"] = int(self._marathon.get("current_index", 0)) + 1
+            try:
+                if self.sim.report_path.exists():
+                    entry["report_file"] = str(self.sim.report_path.relative_to(PROJECT_ROOT)).replace("\\", "/")
+            except Exception:
+                pass
             history = self.load_history()
             fingerprint = (
                 entry["protocol"], entry["status"], entry["turns_played"], entry["max_turns"],
@@ -643,13 +648,6 @@ class SimulationManager:
 
     # ------------------------------------------------------------------ marathon
     def _swap_sim_for_marathon(self, new_config: dict[str, Any], reset: bool = True) -> None:
-        if reset:
-            old_report = PROJECT_ROOT / "rapport_autopsie.md"
-            if old_report.exists():
-                try:
-                    old_report.unlink()
-                except Exception:
-                    pass
         old_sim = self.sim
         try:
             old_sim.db.close()
@@ -2160,9 +2158,6 @@ class SimulationManager:
                 pass
             self._last_archived_signature = None
             self._last_archived_entry = None
-            old_report = PROJECT_ROOT / "rapport_autopsie.md"
-            if old_report.exists():
-                old_report.unlink()
             old_sim = self.sim
             old_sim.db.close()
             try:
@@ -2210,4 +2205,8 @@ class SimulationManager:
 
     def get_report(self) -> str:
         with self._lock:
-            return self.sim.generate_report()
+            return self.sim.generate_report(write=self.sim.is_terminal())
+
+    def get_report_filename(self) -> str:
+        with self._lock:
+            return self.sim.report_path.name

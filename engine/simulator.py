@@ -74,6 +74,28 @@ def is_infrastructure_error(error: Any) -> bool:
     return any(token in lowered for token in INFRASTRUCTURE_ERROR_TOKENS)
 
 
+def _unique_report_path(
+    reports_dir: Path,
+    protocol: str,
+    model: str = "",
+    seed: Any = None,
+) -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    safe_model = "".join(
+        ch if (ch.isalnum() or ch in "-_.") else "-" for ch in str(model or "model")
+    ).strip("-_.")[:48] or "model"
+    parts = ["autopsie", stamp, protocol, safe_model]
+    if seed is not None:
+        parts.append(f"s{seed}")
+    base = "_".join(parts)
+    candidate = reports_dir / f"{base}.md"
+    index = 2
+    while candidate.exists():
+        candidate = reports_dir / f"{base}_{index}.md"
+        index += 1
+    return candidate
+
+
 def truncate_text(text: str, max_len: int = 80) -> str:
     clean = " ".join(str(text or "").split())
     return clean if len(clean) <= max_len else clean[: max_len - 1] + "…"
@@ -144,7 +166,6 @@ class Simulator:
         self.emitter = emitter
         self._lock = threading.RLock()
         self._stop_requested = False
-        self.report_path = PROJECT_ROOT / "rapport_autopsie.md"
 
         if reset:
             self.db.reset()
@@ -201,6 +222,12 @@ class Simulator:
         self.protocol = D.PROTOCOL_ALIASES.get(raw_protocol, "linear")
         if self.protocol not in D.PROTOCOL_MODES:
             self.protocol = "linear"
+        self.report_path = _unique_report_path(
+            self.db_path.parent / "rapports",
+            self.protocol,
+            str(getattr(self.llm, "model", "") or ""),
+            sim_cfg.get("random_seed"),
+        )
 
         raw_hybrid = sim_cfg.get("hybrid") if isinstance(sim_cfg.get("hybrid"), dict) else {}
         self.hybrid_cfg = {
@@ -2415,8 +2442,9 @@ class Simulator:
         self._emit("update", {"reason": "survie", "turn": turn, "phase": 8})
 
     # ------------------------------------------------------------------ report / snapshot
-    def generate_report(self) -> str:
-        markdown = generate_autopsy_report(self.db, self.config, output_path=self.report_path)
+    def generate_report(self, write: bool = True) -> str:
+        output = self.report_path if write else None
+        markdown = generate_autopsy_report(self.db, self.config, output_path=output)
         return markdown
 
     def snapshot(self) -> dict[str, Any]:
@@ -2531,5 +2559,6 @@ class Simulator:
             "metrics": metrics,
             "cash_history": metrics["cash_history"],
             "report_available": self.report_path.exists(),
+            "report_file": str(self.report_path.name),
             "phase_definitions": D.PHASES,
         }

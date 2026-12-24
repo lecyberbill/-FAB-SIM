@@ -3172,12 +3172,1049 @@
     } catch (_) {}
   }
 
+  // ------------------------------------------------------------------ factory isometric view
+  const FCOL = {
+    amber: '#ffb347', orange: '#ff7a3d', cyan: '#4de1d0', blue: '#62a8ff',
+    violet: '#a78bfa', rose: '#ff7eb6', green: '#4ade80', red: '#ff5d6c',
+    yellow: '#facc15', text: '#eef3fb', muted: '#8ea0b9', faint: '#61738d',
+    role: {
+      DIRECTEUR: '#e58a5a', COMPTABLE: '#4de1d0', VENDEUR: '#ff7eb6',
+      KARIM: '#62a8ff', LUCAS: '#7ee08a', SOPHIE: '#d9a7ff', MJ: '#b39cff'
+    }
+  };
+  const FACTORY_T = { w: 64, h: 32, z: 24 };
+  const FACTORY_HOMES = {
+    DIRECTEUR: { x: 2.8, y: 9.3 },
+    COMPTABLE: { x: 4.8, y: 8.4 },
+    VENDEUR: { x: 6.8, y: 9.2 },
+    KARIM: { x: 9.0, y: 3.95 },
+    LUCAS: { x: 11.0, y: 4.95 },
+    SOPHIE: { x: 13.0, y: 5.95 }
+  };
+  const FACTORY_ACTIVE_SPOTS = {
+    DIRECTEUR: { x: 5.2, y: 6.4 },
+    COMPTABLE: { x: 4.6, y: 7.4 },
+    VENDEUR: { x: 7.2, y: 8.0 },
+    KARIM: { x: 9.0, y: 3.95 },
+    LUCAS: { x: 11.0, y: 4.95 },
+    SOPHIE: { x: 13.0, y: 5.95 }
+  };
+  const FACTORY_MACHINES = [
+    { id: 'CNC-1', worker: 'KARIM', x: 8.0, y: 2.2, color: '#62a8ff' },
+    { id: 'CNC-2', worker: 'LUCAS', x: 10.0, y: 3.2, color: '#7ee08a' },
+    { id: 'CNC-3', worker: 'SOPHIE', x: 12.0, y: 4.2, color: '#d9a7ff' }
+  ];
+  const FACTORY_RAW_RACKS = [
+    { code: 'ACIER', x: 1.2, y: 4.0 },
+    { code: 'CUIVRE', x: 1.2, y: 6.2 },
+    { code: 'TITANE', x: 1.2, y: 8.4 }
+  ];
+  const FACTORY_PRODUCT_PALLETS = [
+    { code: 'V1', x: 8.5, y: 7.0 },
+    { code: 'G2', x: 10.0, y: 7.0 },
+    { code: 'T3', x: 9.1, y: 8.4 }
+  ];
+  const FACTORY_DESKS = [
+    { role: 'DIRECTEUR', label: 'Direction', x: 2.0, y: 8.5 },
+    { role: 'COMPTABLE', label: 'Compta', x: 4.0, y: 7.6 },
+    { role: 'VENDEUR', label: 'Ventes', x: 6.0, y: 8.4 }
+  ];
+  const factoryApp = {
+    open: false, raf: null, lastTs: 0, time: 0, dpr: 1, width: 0, height: 0,
+    canvas: null, ctx: null, chars: {}, fx: [], sparks: [], smoke: [],
+    lastEventId: null, hudTimer: 0, stars: null, paused: false,
+    feedLastId: null, feedCount: 0, feedTimer: 0
+  };
+  const FACTORY_FEED_SKIP = new Set(['pensee', 'fenetre']);
+
+  function fShade(hex, factor) {
+    const h = String(hex || '#4de1d0').replace('#', '');
+    const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.padEnd(6, '0').slice(0, 6);
+    const r = parseInt(full.slice(0, 2), 16) || 0;
+    const g = parseInt(full.slice(2, 4), 16) || 0;
+    const b = parseInt(full.slice(4, 6), 16) || 0;
+    const adj = (c) => Math.max(0, Math.min(255, Math.round(factor >= 0 ? c + (255 - c) * factor : c * (1 + factor))));
+    return `rgb(${adj(r)},${adj(g)},${adj(b)})`;
+  }
+
+  function fProject(x, y, z = 0) {
+    return {
+      x: (x - y) * (FACTORY_T.w / 2),
+      y: (x + y) * (FACTORY_T.h / 2) - (z || 0) * FACTORY_T.z
+    };
+  }
+
+  function fRoundRectPath(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+    ctx.closePath();
+  }
+
+  function fPoly(ctx, pts, fill, stroke, lineWidth = 1) {
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth; ctx.stroke(); }
+  }
+
+  function fBox(ctx, x, y, w, d, h, color, z0 = 0, lineAlpha = 0.25) {
+    const top = [fProject(x, y, z0 + h), fProject(x + w, y, z0 + h), fProject(x + w, y + d, z0 + h), fProject(x, y + d, z0 + h)];
+    const faceY = [fProject(x, y + d, z0 + h), fProject(x + w, y + d, z0 + h), fProject(x + w, y + d, z0), fProject(x, y + d, z0)];
+    const faceX = [fProject(x + w, y, z0 + h), fProject(x + w, y + d, z0 + h), fProject(x + w, y + d, z0), fProject(x + w, y, z0)];
+    const stroke = `rgba(255,255,255,${lineAlpha})`;
+    fPoly(ctx, faceY, fShade(color, -0.3), stroke, 0.7);
+    fPoly(ctx, faceX, fShade(color, -0.1), stroke, 0.7);
+    fPoly(ctx, top, fShade(color, 0.2), stroke, 0.7);
+  }
+
+  function fRoleLabel(role, snap) {
+    return (snap && snap.role_labels && snap.role_labels[role])
+      || (ROLE_FALLBACK[role] && ROLE_FALLBACK[role].label)
+      || role;
+  }
+
+  function fInventoryMap(snap) {
+    const map = {};
+    ((snap && snap.inventory) || []).forEach((row) => { map[row.item_code] = row; });
+    return map;
+  }
+
+  function fPill(ctx, text, wx, wy, wz, color, opts = {}) {
+    const p = fProject(wx, wy, wz);
+    const size = opts.size || 10;
+    ctx.save();
+    ctx.font = `${opts.strong ? 800 : 700} ${size}px "Segoe UI", system-ui, sans-serif`;
+    const padX = opts.padX ?? 7;
+    const w = ctx.measureText(text).width + padX * 2;
+    const h = size + 9;
+    const x = p.x - w / 2;
+    const y = p.y - h / 2 + (opts.dy || 0);
+    fRoundRectPath(ctx, x, y, w, h, 6);
+    ctx.fillStyle = opts.bg || 'rgba(7, 13, 25, 0.88)';
+    ctx.fill();
+    ctx.globalAlpha = opts.borderAlpha ?? 0.62;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, p.x, y + h / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function fBubble(ctx, text, wx, wy, wz, color, opts = {}) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const p = fProject(wx, wy, wz);
+    const size = opts.size || 9.5;
+    const maxWidth = opts.maxWidth || 210;
+    ctx.save();
+    ctx.font = `600 ${size}px "Segoe UI", system-ui, sans-serif`;
+    const words = clean.split(' ');
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const test = line ? `${line} ${word}` : word;
+      if (ctx.measureText(test).width > maxWidth && line) {
+        lines.push(line);
+        line = word;
+        if (lines.length >= 2) break;
+      } else {
+        line = test;
+      }
+    }
+    if (line && lines.length < 3) lines.push(line);
+    if (!lines.length) { ctx.restore(); return; }
+    const lh = size + 3;
+    let boxW = 0;
+    lines.forEach((l) => { boxW = Math.max(boxW, ctx.measureText(l).width); });
+    boxW += 14;
+    const boxH = lines.length * lh + 9;
+    const bx = p.x - boxW / 2;
+    const by = p.y - boxH - (opts.lift || 14);
+    fRoundRectPath(ctx, bx, by, boxW, boxH, 7);
+    ctx.fillStyle = 'rgba(7, 13, 25, 0.93)';
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.65;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.moveTo(p.x - 4, by + boxH);
+    ctx.lineTo(p.x + 4, by + boxH);
+    ctx.lineTo(p.x, by + boxH + 5);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(7, 13, 25, 0.93)';
+    ctx.fill();
+    ctx.fillStyle = '#eef3fb';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    lines.forEach((l, i) => ctx.fillText(l, p.x, by + 8 + i * lh));
+    ctx.restore();
+  }
+
+  function fZoneAt(x, y) {
+    if (x <= 3 && y >= 3 && y <= 9) return 'raw';
+    if (x >= 7 && x <= 14 && y >= 1 && y <= 6) return 'atelier';
+    if (x < 8 && y >= 7) return 'office';
+    if (x >= 8 && x < 11 && y >= 7) return 'finished';
+    if (x >= 11 && y >= 7) return 'dock';
+    return 'floor';
+  }
+
+  function fDrawFloor(ctx) {
+    for (let x = 0; x < 16; x += 1) {
+      for (let y = 0; y < 11; y += 1) {
+        const zone = fZoneAt(x, y);
+        let base = '#0a1220';
+        let alt = '#0c1627';
+        if (zone === 'raw') { base = '#0a1a26'; alt = '#0b1d2b'; }
+        else if (zone === 'atelier') { base = '#171426'; alt = '#1b172c'; }
+        else if (zone === 'office') { base = '#0c172b'; alt = '#0e1c34'; }
+        else if (zone === 'finished' || zone === 'dock') { base = '#0a1c22'; alt = '#0b2028'; }
+        const pts = [fProject(x, y), fProject(x + 1, y), fProject(x + 1, y + 1), fProject(x, y + 1)];
+        fPoly(ctx, pts, (x + y) % 2 ? alt : base, 'rgba(148,163,184,0.09)', 0.55);
+      }
+    }
+    const corners = [fProject(0, 0), fProject(16, 0), fProject(16, 11), fProject(0, 11)];
+    ctx.save();
+    ctx.beginPath();
+    corners.forEach((p, idx) => { if (idx === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(255,179,71,0.36)';
+    ctx.lineWidth = 2;
+    ctx.shadowColor = 'rgba(255,179,71,0.55)';
+    ctx.shadowBlur = 16;
+    ctx.stroke();
+    ctx.restore();
+    fPill(ctx, 'STOCK MATIÈRES', 2.1, 3.2, 0.05, FCOL.cyan, { dy: -6, size: 9 });
+    fPill(ctx, 'ATELIER CNC', 10.6, 1.8, 0.05, FCOL.amber, { dy: -8, size: 9 });
+    fPill(ctx, 'BUREAU', 4.0, 7.0, 0.05, FCOL.blue, { dy: -2, size: 9 });
+    fPill(ctx, 'PRODUITS FINIS', 9.5, 6.4, 0.05, FCOL.green, { dy: -2, size: 9 });
+    fPill(ctx, 'EXPÉDITION', 12.4, 7.6, 0.05, FCOL.rose, { dy: -4, size: 9 });
+  }
+
+  function fDrawStockStation(ctx, t, code, x, y, qty) {
+    const color = ITEM_COLORS[code] || '#9fb3cc';
+    const low = qty <= 2;
+    fBox(ctx, x, y, 1.9, 1.25, 0.2, '#1a2a42', 0, 0.45);
+    fBox(ctx, x + 0.08, y + 0.08, 1.74, 1.09, 0.1, low ? '#4a2420' : '#243550', 0.2, 0.45);
+    if (qty <= 0) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,93,108,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 4]);
+      const a = fProject(x + 0.3, y + 0.3, 0.36);
+      const b = fProject(x + 1.6, y + 1.0, 0.36);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      const blocks = Math.max(1, Math.min(9, Math.ceil(qty / 3)));
+      for (let i = 0; i < blocks; i += 1) {
+        const col = i % 3;
+        const row = Math.floor(i / 3);
+        const bx = x + 0.16 + col * 0.52;
+        const by = y + 0.14 + row * 0.38;
+        fBox(ctx, bx, by, 0.44, 0.32, 0.28 + (i % 2) * 0.06, color, 0.3, 0.55);
+      }
+    }
+    if (low) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 93, 108, ${0.35 + 0.25 * Math.sin(t * 4)})`;
+      ctx.lineWidth = 2;
+      const pts = [fProject(x - 0.06, y - 0.06, 0.05), fProject(x + 1.96, y - 0.06, 0.05), fProject(x + 1.96, y + 1.31, 0.05), fProject(x - 0.06, y + 1.31, 0.05)];
+      fPoly(ctx, pts, null, ctx.strokeStyle, 2);
+      ctx.restore();
+    }
+    fPill(ctx, `${code}  ${qty}`, x + 0.95, y + 0.62, 1.28, color, { dy: -14, size: 11, strong: true });
+  }
+
+  function fDrawProductPallet(ctx, t, code, x, y, qty) {
+    const color = ITEM_COLORS[code] || FCOL.cyan;
+    fBox(ctx, x, y, 1.35, 0.95, 0.16, '#1a2a42', 0, 0.45);
+    const blocks = qty <= 0 ? 0 : Math.max(1, Math.min(8, Math.ceil(qty / 2)));
+    for (let i = 0; i < blocks; i += 1) {
+      const bx = x + 0.12 + (i % 3) * 0.4;
+      const by = y + 0.12 + Math.floor(i / 3) * 0.35;
+      fBox(ctx, bx, by, 0.34, 0.28, 0.32 + (i % 2) * 0.06, color, 0.16, 0.55);
+    }
+    if (qty <= 0) {
+      const a = fProject(x + 0.25, y + 0.25, 0.24);
+      const b = fProject(x + 1.15, y + 0.75, 0.24);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,93,108,0.5)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+    fPill(ctx, `${code}  ${qty}`, x + 0.68, y + 0.5, 1.1, color, { dy: -14, size: 10.5, strong: true });
+  }
+
+  function fDrawDesk(ctx, t, desk, snap) {
+    const color = FCOL.role[desk.role] || FCOL.cyan;
+    const active = runtime().active_agent === desk.role;
+    fBox(ctx, desk.x, desk.y, 1.4, 0.78, 0.5, '#2a3348', 0, 0.45);
+    fBox(ctx, desk.x + 0.05, desk.y + 0.05, 1.3, 0.68, 0.08, '#3c4d68', 0.5, 0.45);
+    fBox(ctx, desk.x + 0.45, desk.y + 0.15, 0.5, 0.12, 0.5, '#1b2638', 0.58, 0.45);
+    const sp = fProject(desk.x + 0.7, desk.y + 0.27, 0.98);
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = active ? 0.82 + 0.18 * Math.sin(t * 8) : 0.34;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = active ? 18 : 6;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    fPill(ctx, `Bureau ${desk.label}`, desk.x + 0.7, desk.y + 0.4, 1.32, color, { dy: -10, size: 8.5 });
+  }
+
+  function fDrawMachine(ctx, t, cfg, snap) {
+    const machines = (snap && snap.machines) || [];
+    const machine = machines.find((row) => row.id === cfg.id) || { health: 100, status: 'OK' };
+    const health = num(machine.health, 100);
+    const broken = machine.status === 'BROKEN' || health <= 0;
+    const active = runtime().active_agent === cfg.worker;
+    const base = cfg.color;
+    if (active && !broken) {
+      const gp = fProject(cfg.x + 1.0, cfg.y + 0.8, 0.05);
+      ctx.save();
+      ctx.fillStyle = `${base}22`;
+      ctx.shadowColor = base;
+      ctx.shadowBlur = 20;
+      ctx.beginPath();
+      ctx.ellipse(gp.x, gp.y, 48, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    fBox(ctx, cfg.x, cfg.y, 2.0, 1.55, 0.22, '#23324a', 0, 0.55);
+    fBox(ctx, cfg.x + 0.18, cfg.y + 0.18, 1.64, 1.18, 1.18, broken ? '#3a2530' : '#2c3e57', 0.22, 0.65);
+    fBox(ctx, cfg.x + 0.1, cfg.y + 0.1, 1.8, 1.35, 0.12, broken ? '#6c2b36' : base, 1.4, 0.7);
+    const p1 = fProject(cfg.x + 0.4, cfg.y + 1.36, 1.05);
+    const p2 = fProject(cfg.x + 1.4, cfg.y + 1.36, 1.05);
+    const p3 = fProject(cfg.x + 1.4, cfg.y + 1.36, 0.55);
+    const p4 = fProject(cfg.x + 0.4, cfg.y + 1.36, 0.55);
+    fPoly(ctx, [p1, p2, p3, p4], broken ? '#4a1b24' : '#0d2d38', broken ? 'rgba(255,93,108,0.6)' : 'rgba(77,225,208,0.45)', 1);
+    const mid = fProject(cfg.x + 0.9, cfg.y + 1.36, 0.8);
+    ctx.save();
+    ctx.translate(mid.x, mid.y);
+    ctx.rotate(t * (active ? 2.4 : 0.5));
+    ctx.strokeStyle = broken ? FCOL.red : base;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.5, 0.4, 4.2);
+    ctx.stroke();
+    ctx.restore();
+    const bp = fProject(cfg.x + 1.65, cfg.y + 0.55, 1.92);
+    const blink = broken ? (Math.sin(t * 10) > 0 ? 1 : 0.25) : (active ? 0.55 + 0.45 * Math.sin(t * 8) : 0.45);
+    ctx.save();
+    ctx.fillStyle = broken ? FCOL.red : (active ? FCOL.green : base);
+    ctx.globalAlpha = blink;
+    ctx.beginPath();
+    ctx.arc(bp.x, bp.y - 5, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(bp.x, bp.y - 5, 2.3, 0, Math.PI * 2);
+    ctx.fillStyle = '#eef3fb';
+    ctx.fill();
+    ctx.restore();
+    const hp = fProject(cfg.x + 1.0, cfg.y + 0.75, 2.35);
+    const barW = 58;
+    const barH = 5;
+    const healthColor = broken ? FCOL.red : health < 50 ? FCOL.amber : FCOL.green;
+    ctx.save();
+    fRoundRectPath(ctx, hp.x - barW / 2, hp.y - 10, barW, 22, 6);
+    ctx.fillStyle = 'rgba(7, 13, 25, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = healthColor;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(148,163,184,0.25)';
+    ctx.fillRect(hp.x - barW / 2 + 4, hp.y + 1, barW - 8, barH);
+    ctx.fillStyle = healthColor;
+    ctx.fillRect(hp.x - barW / 2 + 4, hp.y + 1, (barW - 8) * Math.max(0, Math.min(100, health)) / 100, barH);
+    ctx.font = '700 9px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = FCOL.text;
+    ctx.fillText(`${cfg.id} · ${Math.round(health)}%`, hp.x, hp.y - 4);
+    ctx.restore();
+  }
+
+  function fDrawOracle(ctx, t, snap) {
+    const x = 7.0;
+    const y = 0.35;
+    fBox(ctx, x - 0.8, y - 0.2, 1.6, 1.1, 0.35, '#241b3d', 0, 0.55);
+    fBox(ctx, x - 0.5, y - 0.05, 1.0, 0.8, 0.9, '#35275c', 0.35, 0.55);
+    fBox(ctx, x - 0.65, y - 0.1, 1.3, 0.95, 0.12, FCOL.violet, 1.25, 0.55);
+    const orb = fProject(x, y + 0.35, 3.5);
+    const pulse = 0.78 + 0.22 * Math.sin(t * 2.4);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const grad = ctx.createRadialGradient(orb.x, orb.y, 2, orb.x, orb.y, 54);
+    grad.addColorStop(0, `rgba(179,156,255,${0.5 * pulse})`);
+    grad.addColorStop(0.35, 'rgba(167,139,250,0.18)');
+    grad.addColorStop(1, 'rgba(167,139,250,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(orb.x, orb.y, 54, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(orb.x, orb.y);
+    ctx.strokeStyle = 'rgba(179,156,255,0.7)';
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 3; i += 1) {
+      ctx.save();
+      ctx.rotate(t * 0.6 + i * Math.PI / 3);
+      ctx.scale(1, 0.38);
+      ctx.beginPath();
+      ctx.arc(0, 0, 17 + i * 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.fillStyle = '#d9ccff';
+    ctx.shadowColor = FCOL.violet;
+    ctx.shadowBlur = 22;
+    ctx.beginPath();
+    ctx.moveTo(0, -11);
+    ctx.lineTo(9, 0);
+    ctx.lineTo(0, 11);
+    ctx.lineTo(-9, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#36265f';
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 5, 3.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(1.5, -1, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    fPill(ctx, 'ORACLE DU MARCHÉ', x, y + 0.2, 1.5, FCOL.violet, { dy: -4, size: 9.5 });
+    const thought = snap && snap.oracle && snap.oracle.thought ? snap.oracle.thought : '';
+    if (thought) fBubble(ctx, thought.slice(0, 110), x, y + 0.35, 4.8, FCOL.violet, { maxWidth: 230, size: 9.5, lift: 44 });
+  }
+
+  function fDrawDock(ctx, t, snap) {
+    const x = 11.4;
+    const y = 7.7;
+    fBox(ctx, x, y, 3.0, 2.0, 0.16, '#20304a', 0, 0.45);
+    fBox(ctx, x + 0.2, y + 0.25, 1.8, 1.1, 0.75, '#2b3e5a', 0.16, 0.45);
+    fBox(ctx, x + 2.1, y + 0.35, 0.7, 1.0, 0.72, '#3a4c68', 0.16, 0.45);
+    const wheels = [fProject(x + 0.65, y + 1.42, 0.2), fProject(x + 2.0, y + 1.42, 0.2), fProject(x + 2.45, y + 1.42, 0.2)];
+    ctx.save();
+    ctx.fillStyle = '#060910';
+    wheels.forEach((p) => { ctx.beginPath(); ctx.arc(p.x, p.y, 5.5, 0, Math.PI * 2); ctx.fill(); });
+    ctx.restore();
+    fBox(ctx, x + 0.25, y + 1.55, 0.55, 0.4, 0.45, '#2b3f5a', 0.16, 0.45);
+    fBox(ctx, x + 0.9, y + 1.6, 0.55, 0.4, 0.45, ITEM_COLORS.V1 || FCOL.cyan, 0.16, 0.45);
+    fPill(ctx, 'EXPÉDITION', x + 1.5, y + 1.0, 1.35, FCOL.rose, { dy: -10, size: 9 });
+  }
+
+  function fDrawCharacter(ctx, t, role, char, snap) {
+    const color = FCOL.role[role] || FCOL.cyan;
+    const active = runtime().active_agent === role;
+    const p = fProject(char.x, char.y, 0);
+    const bob = char.moving ? Math.abs(Math.sin(char.walk)) * 2.2 : Math.sin(t * 2 + (char.phase || 0)) * 0.8;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, 13, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    if (active) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.55 + 0.25 * Math.sin(t * 5);
+      ctx.lineWidth = 2;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, 17 + Math.sin(t * 5) * 1.5, 8.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.translate(p.x, p.y - bob);
+    const walk = char.moving ? Math.sin(char.walk) : 0;
+    const isWorker = role === 'KARIM' || role === 'LUCAS' || role === 'SOPHIE';
+    const work = active && isWorker ? Math.sin(t * 12) : 0;
+    ctx.strokeStyle = '#27364d';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4, -13);
+    ctx.lineTo(-4 + walk * 3, -1);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(4, -13);
+    ctx.lineTo(4 - walk * 3, -1);
+    ctx.stroke();
+    ctx.fillStyle = fShade(color, active ? 0.08 : -0.18);
+    ctx.strokeStyle = fShade(color, 0.25);
+    ctx.lineWidth = 1.2;
+    fRoundRectPath(ctx, -9, -32, 18, 20, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(7,13,25,0.45)';
+    ctx.fillRect(-8, -18, 16, 3);
+    ctx.strokeStyle = fShade(color, 0.12);
+    ctx.lineWidth = 3.5;
+    if (active && isWorker) {
+      ctx.beginPath();
+      ctx.moveTo(-8, -27);
+      ctx.lineTo(-14, -36 - work * 4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(8, -27);
+      ctx.lineTo(14, -36 + work * 4);
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-8, -27);
+      ctx.lineTo(-12, -18 + walk * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(8, -27);
+      ctx.lineTo(12, -18 - walk * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#f2d4b8';
+    ctx.beginPath();
+    ctx.arc(0, -41, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(7,13,25,0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = isWorker ? color : '#2a2233';
+    if (isWorker) {
+      ctx.beginPath();
+      ctx.arc(0, -43, 8.8, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(-9.5, -44, 19, 3);
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, -44, 8, Math.PI, Math.PI * 2);
+      ctx.fill();
+      if (role === 'DIRECTEUR') { ctx.fillStyle = '#1c1a24'; ctx.fillRect(-7, -42, 14, 2); }
+    }
+    ctx.fillStyle = '#1b2230';
+    ctx.beginPath();
+    ctx.arc(-2.6, -40.5, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(2.6, -40.5, 1.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.8;
+    ctx.beginPath();
+    ctx.arc(0, -29, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.restore();
+    fPill(ctx, fRoleLabel(role, snap).split(' ')[0], char.x, char.y, 0.15, color, { dy: -62, size: 9 });
+    if (active) {
+      const msg = runtime().message || '...';
+      fBubble(ctx, msg.slice(0, 42), char.x, char.y, 0.3, color, { maxWidth: 150, size: 9, lift: 78 });
+    }
+  }
+
+  function fSpawnEventFx(ev, snap) {
+    const kind = ev.kind || '';
+    if (['message', 'pensee', 'fenetre', 'cloture', 'orchestration'].includes(kind)) return;
+    const payload = parseJson(ev.payload_json, {});
+    let color = FCOL.muted;
+    let text = '';
+    let pos = { x: 7.5, y: 6.0, z: 2.6 };
+    if (kind === 'action') {
+      const rejected = payload.status === 'REJECTED' || ev.severity === 'danger';
+      color = rejected ? FCOL.red : FCOL.green;
+      text = `${payload.action_type || ev.title || 'Action'} ${rejected ? 'rejeté' : 'validé'}`;
+      const ch = factoryApp.chars[ev.actor];
+      if (ch) pos = { x: ch.x, y: ch.y, z: 1.7 };
+    } else if (kind === 'vente' || kind === 'finance') {
+      color = FCOL.green;
+      text = 'Vente +€';
+      pos = { x: 12.2, y: 7.8, z: 2.2 };
+    } else if (kind === 'alea') {
+      color = FCOL.violet;
+      text = 'Aléa';
+      pos = { x: 7.2, y: 0.5, z: 4.2 };
+    } else if (kind === 'marche') {
+      color = FCOL.cyan;
+      text = 'Demande client';
+      pos = { x: 7.2, y: 1.2, z: 3.4 };
+    } else if (kind === 'alerte' || kind === 'erreur') {
+      color = FCOL.amber;
+      text = ev.title || 'Alerte';
+      pos = { x: 5.2, y: 6.5, z: 2.2 };
+    } else if (kind === 'logistique') {
+      color = FCOL.blue;
+      text = 'Livraison';
+      pos = { x: 2.0, y: 6.0, z: 2.2 };
+    } else if (kind === 'charge' || kind === 'regie' || kind === 'signal') {
+      color = FCOL.orange;
+      text = ev.title || kind;
+      pos = { x: 4.5, y: 7.0, z: 1.8 };
+    } else {
+      return;
+    }
+    if (text.length > 28) text = `${text.slice(0, 27)}…`;
+    factoryApp.fx.push({ text, x: pos.x, y: pos.y, z: pos.z, color, age: 0, life: 2.1 });
+    if (factoryApp.fx.length > 18) factoryApp.fx = factoryApp.fx.slice(-18);
+  }
+
+  function fUpdateFactory(dt, snap) {
+    const active = runtime().active_agent;
+    for (const role of ROLE_ORDER) {
+      let ch = factoryApp.chars[role];
+      if (!ch) {
+        const home = FACTORY_HOMES[role];
+        ch = factoryApp.chars[role] = { x: home.x, y: home.y, walk: 0, moving: false, phase: Math.random() * 6.28 };
+      }
+      const target = active === role ? (FACTORY_ACTIVE_SPOTS[role] || FACTORY_HOMES[role]) : FACTORY_HOMES[role];
+      const dx = target.x - ch.x;
+      const dy = target.y - ch.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0.04) {
+        const step = Math.min(dist, 2.6 * dt);
+        ch.x += (dx / dist) * step;
+        ch.y += (dy / dist) * step;
+        ch.moving = true;
+        ch.walk += dt * 11;
+      } else {
+        ch.x = target.x;
+        ch.y = target.y;
+        ch.moving = false;
+      }
+    }
+    factoryApp.fx.forEach((item) => { item.age += dt; });
+    factoryApp.fx = factoryApp.fx.filter((item) => item.age < item.life);
+    factoryApp.sparks.forEach((s) => {
+      s.age += dt;
+      s.wx += s.vx * dt;
+      s.wy += s.vy * dt;
+      s.wz += s.vz * dt;
+      s.vz -= 2.5 * dt;
+    });
+    factoryApp.sparks = factoryApp.sparks.filter((s) => s.age < s.life && s.wz > 0);
+    factoryApp.smoke.forEach((p) => {
+      p.age += dt;
+      p.wx += p.vx * dt;
+      p.wy += p.vy * dt;
+      p.wz += p.vz * dt;
+    });
+    factoryApp.smoke = factoryApp.smoke.filter((p) => p.age < p.life);
+    const machines = (snap && snap.machines) || [];
+    for (const mcfg of FACTORY_MACHINES) {
+      const machine = machines.find((row) => row.id === mcfg.id) || { health: 100, status: 'OK' };
+      const health = num(machine.health, 100);
+      const broken = machine.status === 'BROKEN' || health <= 0;
+      const activeWorker = active === mcfg.worker;
+      if (broken || health <= 35) {
+        if (Math.random() < dt * (broken ? 8 : 3)) {
+          factoryApp.smoke.push({
+            wx: mcfg.x + 0.7 + Math.random() * 0.8,
+            wy: mcfg.y + 0.7 + Math.random() * 0.6,
+            wz: 1.6 + Math.random() * 0.4,
+            vx: (Math.random() - 0.5) * 0.25,
+            vy: (Math.random() - 0.5) * 0.25,
+            vz: 0.75 + Math.random() * 0.4,
+            age: 0,
+            life: 1.6 + Math.random() * 0.8,
+            color: broken ? '255,93,108' : '148,163,184',
+            size: 7 + Math.random() * 5
+          });
+        }
+      }
+      if (activeWorker && !broken && Math.random() < dt * 16) {
+        factoryApp.sparks.push({
+          wx: mcfg.x + 0.85 + Math.random() * 0.3,
+          wy: mcfg.y + 1.1 + Math.random() * 0.3,
+          wz: 1.05 + Math.random() * 0.25,
+          vx: (Math.random() - 0.5) * 1.8,
+          vy: (Math.random() - 0.5) * 1.8,
+          vz: 1.2 + Math.random() * 1.5,
+          age: 0,
+          life: 0.35 + Math.random() * 0.35
+        });
+      }
+    }
+    const timeline = Array.isArray(snap && snap.timeline) ? snap.timeline : [];
+    let maxId = 0;
+    timeline.forEach((ev) => { maxId = Math.max(maxId, num(ev.id)); });
+    if (factoryApp.lastEventId !== null && maxId < factoryApp.lastEventId) {
+      factoryApp.lastEventId = 0;
+      factoryApp.fx = [];
+      factoryApp.sparks = [];
+      factoryApp.smoke = [];
+    }
+    if (factoryApp.lastEventId === null) factoryApp.lastEventId = maxId;
+    const newEvents = timeline
+      .filter((ev) => num(ev.id) > factoryApp.lastEventId)
+      .sort((a, b) => num(a.id) - num(b.id))
+      .slice(-8);
+    for (const ev of newEvents) {
+      factoryApp.lastEventId = Math.max(factoryApp.lastEventId, num(ev.id));
+      fSpawnEventFx(ev, snap);
+    }
+  }
+
+  function fDrawParticles(ctx) {
+    for (const s of factoryApp.sparks) {
+      const p = fProject(s.wx, s.wy, s.wz);
+      const alpha = Math.max(0, 1 - s.age / s.life);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#ffd27d';
+      ctx.shadowColor = '#ffb347';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 2.2 + alpha * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    for (const sm of factoryApp.smoke) {
+      const p = fProject(sm.wx, sm.wy, sm.wz);
+      const progress = sm.age / sm.life;
+      ctx.save();
+      ctx.fillStyle = `rgba(${sm.color},${(1 - progress) * 0.45})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - progress * 30, sm.size * (0.6 + progress), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    for (const item of factoryApp.fx) {
+      const p = fProject(item.x, item.y, item.z + item.age * 0.6);
+      const progress = item.age / item.life;
+      const alpha = progress < 0.15 ? progress / 0.15 : Math.max(0, 1 - (progress - 0.15) / 0.85);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '700 11px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const w = ctx.measureText(item.text).width + 14;
+      const bx = p.x - w / 2;
+      const by = p.y - 10;
+      fRoundRectPath(ctx, bx, by, w, 19, 8);
+      ctx.fillStyle = 'rgba(7, 13, 25, 0.85)';
+      ctx.fill();
+      ctx.globalAlpha = alpha * 0.75;
+      ctx.strokeStyle = item.color;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = item.color;
+      ctx.fillText(item.text, p.x, by + 10);
+      ctx.restore();
+    }
+  }
+
+  function fDrawScene(ctx, w, h, dpr, t, snap) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#081020');
+    bg.addColorStop(0.55, '#060c17');
+    bg.addColorStop(1, '#03060c');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+    if (!factoryApp.stars) {
+      factoryApp.stars = Array.from({ length: 46 }, (_, i) => ({
+        x: Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1,
+        y: Math.abs(Math.sin(i * 78.233) * 12345.678) % 1,
+        r: 0.6 + (i % 3) * 0.5,
+        p: i * 0.7
+      }));
+    }
+    ctx.save();
+    factoryApp.stars.forEach((st) => {
+      ctx.globalAlpha = 0.18 + 0.22 * Math.sin(t * 1.2 + st.p);
+      ctx.fillStyle = '#cfe2f8';
+      ctx.beginPath();
+      ctx.arc(st.x * w, st.y * h * 0.55, st.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+    const scale = Math.max(0.34, Math.min(w / 1100, h / 790) * 1.04);
+    ctx.save();
+    ctx.translate(w / 2, h / 2 + 10);
+    ctx.scale(scale, scale);
+    ctx.translate(-70, -185);
+    fDrawFloor(ctx);
+    const inventory = fInventoryMap(snap);
+    const drawables = [];
+    const add = (depth, fn) => drawables.push({ depth, fn });
+    FACTORY_RAW_RACKS.forEach((rack) => {
+      const item = inventory[rack.code] || { quantity: 0 };
+      add(rack.x + rack.y + 0.5, () => fDrawStockStation(ctx, t, rack.code, rack.x, rack.y, num(item.quantity, 0)));
+    });
+    FACTORY_PRODUCT_PALLETS.forEach((pal) => {
+      const item = inventory[pal.code] || { quantity: 0 };
+      add(pal.x + pal.y + 0.5, () => fDrawProductPallet(ctx, t, pal.code, pal.x, pal.y, num(item.quantity, 0)));
+    });
+    FACTORY_DESKS.forEach((desk) => add(desk.x + desk.y + 1.0, () => fDrawDesk(ctx, t, desk, snap)));
+    FACTORY_MACHINES.forEach((m) => add(m.x + m.y + 1.2, () => fDrawMachine(ctx, t, m, snap)));
+    add(7.0 + 0.35 + 0.1, () => fDrawOracle(ctx, t, snap));
+    add(11.4 + 7.7 + 1.1, () => fDrawDock(ctx, t, snap));
+    ROLE_ORDER.forEach((role) => {
+      const ch = factoryApp.chars[role];
+      if (!ch) return;
+      add(ch.x + ch.y + 0.7, () => fDrawCharacter(ctx, t, role, ch, snap));
+    });
+    drawables.sort((a, b) => a.depth - b.depth);
+    drawables.forEach((item) => item.fn());
+    fDrawParticles(ctx);
+    ctx.restore();
+  }
+
+  function fUpdateHud(snap) {
+    const el = document.getElementById('factoryStats');
+    if (!el) return;
+    const st = stateRow();
+    const m = metrics();
+    const rt = runtime();
+    const inv = fInventoryMap(snap);
+    const active = rt.active_agent;
+    const activeLabel = active ? fRoleLabel(active, snap) : '—';
+    const machines = (snap && snap.machines) || [];
+    const okCount = machines.filter((row) => row.status === 'OK').length;
+    const stockTxt = `A ${num(inv.ACIER && inv.ACIER.quantity, 0)} · C ${num(inv.CUIVRE && inv.CUIVRE.quantity, 0)} · Ti ${num(inv.TITANE && inv.TITANE.quantity, 0)}`;
+    const sig = `${st.current_turn}|${m.cash}|${active}|${okCount}|${stockTxt}`;
+    if (el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    el.innerHTML = `
+      <span class="factory-stat">Tour <strong>${num(st.current_turn, 1)}/${num(st.max_turns, 30)}</strong></span>
+      <span class="factory-stat">Trésorerie <strong>${esc(eur(m.cash, 0))}</strong></span>
+      <span class="factory-stat">Actif <strong>${esc(activeLabel)}</strong></span>
+      <span class="factory-stat">CNC OK <strong>${okCount}/${machines.length || 3}</strong></span>
+      <span class="factory-stat">Stock <strong>${esc(stockTxt)}</strong></span>`;
+  }
+
+  function fBuildLegend(snap) {
+    const el = document.getElementById('factoryLegend');
+    if (!el) return;
+    const roles = ['DIRECTEUR', 'COMPTABLE', 'VENDEUR', 'KARIM', 'LUCAS', 'SOPHIE', 'MJ'];
+    const items = ['ACIER', 'CUIVRE', 'TITANE', 'V1', 'G2', 'T3'];
+    el.innerHTML = roles.map((r) =>
+      `<span><i style="background:${FCOL.role[r]};color:${FCOL.role[r]}"></i>${esc(fRoleLabel(r, snap).split(' ')[0])}</span>`
+    ).join('') + '<span style="width:8px"></span>' + items.map((code) =>
+      `<span><i style="background:${ITEM_COLORS[code] || '#9fb3cc'};color:${ITEM_COLORS[code] || '#9fb3cc'}"></i>${esc(code)}</span>`
+    ).join('');
+  }
+
+  function fFeedEvents(snap) {
+    const timeline = Array.isArray(snap && snap.timeline) ? snap.timeline : [];
+    return timeline.filter((ev) => !FACTORY_FEED_SKIP.has(ev.kind));
+  }
+
+  function fFeedItemHtml(ev, snap) {
+    const actor = ev.actor || 'SYSTEME';
+    const meta = roleMeta(actor);
+    const kind = ev.kind || 'info';
+    const kindLabel = KIND_LABELS[kind] || kind;
+    const sev = severityClass(ev.severity);
+    const title = String(ev.title || kindLabel || 'Événement');
+    const detail = String(ev.detail || '').replace(/\s+/g, ' ').trim();
+    const text = detail || title;
+    const metaTxt = `T${esc(ev.turn ?? '')}${ev.phase ? ` · P${esc(ev.phase)}` : ''}`;
+    return `<div class="factory-feed-item sev-${sev} ${roleClass(actor)}" data-feed-id="${esc(ev.id)}" title="Cliquer pour plier/déplier">
+      ${avatarHtml(actor)}
+      <div class="ff-body">
+        <div class="ff-top">
+          <span class="ff-actor">${esc(meta.label || actor)}</span>
+          <span class="ff-kind">${esc(kindLabel)}</span>
+          <span class="ff-meta">${metaTxt}</span>
+        </div>
+        <div class="ff-title">${esc(title)}</div>
+        <div class="ff-text">${esc(text)}</div>
+      </div>
+    </div>`;
+  }
+
+  function fUpdateFeedCount() {
+    const countEl = document.getElementById('factoryFeedCount');
+    if (countEl) countEl.textContent = `${factoryApp.feedCount} éch.`;
+  }
+
+  function fInitFactoryFeed(snap) {
+    const list = document.getElementById('factoryFeedList');
+    if (!list) return;
+    const events = fFeedEvents(snap).slice(0, 70).reverse();
+    list.innerHTML = events.length
+      ? events.map((ev) => fFeedItemHtml(ev, snap)).join('')
+      : '<div class="factory-feed-empty">Aucun échange pour le moment.<br>Lancez la simulation pour voir les agents discuter.</div>';
+    factoryApp.feedLastId = events.reduce((m, ev) => Math.max(m, num(ev.id)), 0);
+    factoryApp.feedCount = events.length;
+    fUpdateFeedCount();
+    requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
+  }
+
+  function fUpdateFactoryFeed(snap) {
+    const list = document.getElementById('factoryFeedList');
+    if (!list) return;
+    const timeline = Array.isArray(snap && snap.timeline) ? snap.timeline : [];
+    let maxId = 0;
+    timeline.forEach((ev) => { maxId = Math.max(maxId, num(ev.id)); });
+    if (factoryApp.feedLastId !== null && maxId < factoryApp.feedLastId) {
+      fInitFactoryFeed(snap);
+      return;
+    }
+    if (factoryApp.feedLastId === null) {
+      fInitFactoryFeed(snap);
+      return;
+    }
+    const fresh = timeline
+      .filter((ev) => num(ev.id) > factoryApp.feedLastId && !FACTORY_FEED_SKIP.has(ev.kind))
+      .sort((a, b) => num(a.id) - num(b.id))
+      .slice(-12);
+    if (!fresh.length) return;
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 70;
+    fresh.forEach((ev) => {
+      const holder = document.createElement('div');
+      holder.innerHTML = fFeedItemHtml(ev, snap);
+      if (holder.firstElementChild) list.appendChild(holder.firstElementChild);
+    });
+    factoryApp.feedLastId = Math.max(factoryApp.feedLastId, num(fresh[fresh.length - 1].id));
+    while (list.children.length > 120) list.removeChild(list.firstElementChild);
+    factoryApp.feedCount = list.children.length;
+    fUpdateFeedCount();
+    if (nearBottom) requestAnimationFrame(() => { list.scrollTop = list.scrollHeight; });
+  }
+
+  function fResizeCanvas() {
+    if (!factoryApp.canvas) return;
+    const rect = factoryApp.canvas.getBoundingClientRect();
+    factoryApp.width = Math.max(320, rect.width);
+    factoryApp.height = Math.max(240, rect.height);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    factoryApp.dpr = dpr;
+    factoryApp.canvas.width = Math.round(factoryApp.width * dpr);
+    factoryApp.canvas.height = Math.round(factoryApp.height * dpr);
+  }
+
+  function fInitState(snap) {
+    factoryApp.chars = {};
+    ROLE_ORDER.forEach((role) => {
+      const home = FACTORY_HOMES[role];
+      factoryApp.chars[role] = { x: home.x, y: home.y, walk: 0, moving: false, phase: Math.random() * 6.28 };
+    });
+    factoryApp.fx = [];
+    factoryApp.sparks = [];
+    factoryApp.smoke = [];
+    factoryApp.lastEventId = null;
+    factoryApp.hudTimer = 0;
+    factoryApp.stars = null;
+    factoryApp.feedLastId = null;
+    factoryApp.feedCount = 0;
+    factoryApp.feedTimer = 0;
+    const timeline = (snap && snap.timeline) || [];
+    factoryApp.lastEventId = timeline.reduce((m, ev) => Math.max(m, num(ev.id)), 0);
+  }
+
+  function fLoop(ts) {
+    if (!factoryApp.open) return;
+    const ctx = factoryApp.ctx;
+    if (!ctx) return;
+    const dt = Math.min(0.05, Math.max(0.001, (ts - factoryApp.lastTs) / 1000 || 0.016));
+    factoryApp.lastTs = ts;
+    const snapData = snap() || {};
+    if (!factoryApp.paused) {
+      factoryApp.time += dt;
+      fUpdateFactory(dt, snapData);
+      factoryApp.hudTimer += dt;
+      if (factoryApp.hudTimer > 0.28) {
+        factoryApp.hudTimer = 0;
+        fUpdateHud(snapData);
+      }
+      factoryApp.feedTimer += dt;
+      if (factoryApp.feedTimer > 0.2) {
+        factoryApp.feedTimer = 0;
+        fUpdateFactoryFeed(snapData);
+      }
+    }
+    fDrawScene(ctx, factoryApp.width, factoryApp.height, factoryApp.dpr, factoryApp.time, snapData);
+    factoryApp.raf = requestAnimationFrame(fLoop);
+  }
+
+  function openFactory() {
+    const overlay = document.getElementById('factoryOverlay');
+    if (!overlay) return;
+    if (factoryApp.open) return;
+    if (state.modalOpen) closeModal();
+    overlay.hidden = false;
+    factoryApp.open = true;
+    factoryApp.canvas = document.getElementById('factoryCanvas');
+    factoryApp.ctx = factoryApp.canvas ? factoryApp.canvas.getContext('2d') : null;
+    factoryApp.lastTs = performance.now();
+    factoryApp.hudTimer = 0;
+    fInitState(snap() || {});
+    fInitFactoryFeed(snap() || {});
+    fResizeCanvas();
+    fBuildLegend(snap() || {});
+    fUpdateHud(snap() || {});
+    document.body.classList.add('factory-overlay-open');
+    window.addEventListener('resize', fResizeCanvas);
+    factoryApp.raf = requestAnimationFrame(fLoop);
+  }
+
+  function closeFactory() {
+    const overlay = document.getElementById('factoryOverlay');
+    if (!overlay) return;
+    overlay.hidden = true;
+    factoryApp.open = false;
+    if (factoryApp.raf) cancelAnimationFrame(factoryApp.raf);
+    factoryApp.raf = null;
+    window.removeEventListener('resize', fResizeCanvas);
+    if (!state.modalOpen) document.body.classList.remove('factory-overlay-open');
+  }
+
   // ------------------------------------------------------------------ event listeners
   function bindEvents() {
     $('#btnMain').addEventListener('click', handleMain);
     $('#btnStep').addEventListener('click', handleStep);
     $('#btnReset').addEventListener('click', openResetConfirm);
     $('#btnSettings').addEventListener('click', openSettings);
+    const btnFactoryIcon = $('#btnFactoryIcon');
+    if (btnFactoryIcon) btnFactoryIcon.innerHTML = icon('factory', 15);
+    $('#btnFactory')?.addEventListener('click', openFactory);
+    $('#factoryCloseBtn')?.addEventListener('click', closeFactory);
+    $('#factoryOverlay')?.addEventListener('click', (event) => {
+      if (event.target === $('#factoryOverlay')) closeFactory();
+    });
+    $('#factoryFeedList')?.addEventListener('click', (event) => {
+      const item = event.target.closest('.factory-feed-item');
+      if (item) item.classList.toggle('expanded');
+    });
     const modeSelect = $('#modeSelect');
     if (modeSelect) {
       modeSelect.addEventListener('change', () => requestModeSwitch(modeSelect.value));
@@ -3274,7 +4311,9 @@
       if (btn) handleModalAction(btn.dataset.modal);
     });
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && state.modalOpen) closeModal();
+      if (event.key !== 'Escape') return;
+      if (factoryApp.open) { closeFactory(); return; }
+      if (state.modalOpen) closeModal();
     });
   }
 

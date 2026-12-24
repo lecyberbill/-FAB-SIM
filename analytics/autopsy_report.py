@@ -241,5 +241,7 @@ def generate_autopsy_report(
 
     markdown = "\n".join(lines)
     if output_path is not None:
-        Path(output_path).write_text(markdown, encoding="utf-8")
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(markdown, encoding="utf-8")
     return markdown

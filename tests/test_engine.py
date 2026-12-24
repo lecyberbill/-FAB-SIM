@@ -106,6 +106,45 @@ def add_order(sim: Simulator, product_code: str = "V1", quantity: int = 2, statu
     )
 
 
+def test_dated_reports_do_not_overwrite_previous_runs(tmp_path: Path) -> None:
+    config = {
+        "simulation": {
+            "protocol": "linear",
+            "max_turns": 2,
+            "event_probability": 0.0,
+            "auto_delay_seconds": 0.0,
+            "random_seed": 42,
+        },
+        "llm": {
+            "provider": "ollama",
+            "model": "scripted-mock",
+            "base_url": "http://mock",
+            "temperature": 0.0,
+            "timeout_seconds": 10,
+            "max_retries": 2,
+            "num_predict": 1000,
+            "num_ctx": 4096,
+            "think": False,
+        },
+    }
+    sim1 = Simulator(config, db_path=tmp_path / "run.db", llm_client=ScriptedLLM(noop_responder), reset=True)
+    first_path = sim1.report_path
+    sim1.generate_report()
+    assert first_path.exists()
+    assert first_path.parent == tmp_path / "rapports"
+    assert first_path.name.startswith("autopsie_")
+    assert "linear" in first_path.name
+    sim1.db.close()
+
+    sim2 = Simulator(config, db_path=tmp_path / "run.db", llm_client=ScriptedLLM(noop_responder), reset=True)
+    second_path = sim2.report_path
+    sim2.generate_report()
+    assert second_path != first_path
+    assert second_path.exists()
+    assert first_path.exists()
+    assert len(list((tmp_path / "rapports").glob("autopsie_*.md"))) == 2
+
+
 def test_initial_state_and_ledger(tmp_path: Path) -> None:
     sim = make_sim(tmp_path, noop_responder)
     state = sim.get_state()

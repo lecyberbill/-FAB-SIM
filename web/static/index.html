@@ -77,6 +77,9 @@
       <button class="btn btn-secondary" id="btnStep" title="Exécuter un seul tour">
         <span class="btn-icon" id="btnStepIcon"></span><span>Tour +1</span>
       </button>
+      <button class="btn btn-secondary" id="btnFactory" title="Voir l'usine en vue isométrique">
+        <span class="btn-icon" id="btnFactoryIcon"></span><span>Voir l'usine</span>
+      </button>
       <button class="btn btn-ghost" id="btnReset" title="Réinitialiser la simulation">
         <span class="btn-icon" id="btnResetIcon"></span><span>Réinitialiser</span>
       </button>
@@ -154,6 +157,36 @@
         </button>
       </div>
       <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="factory-overlay" id="factoryOverlay" hidden>
+    <div class="factory-shell">
+      <div class="factory-head">
+        <div class="factory-title">
+          <div class="eyebrow">Vue isométrique</div>
+          <h2>Usine FAB <span>— atelier en direct</span></h2>
+        </div>
+        <div class="factory-stats" id="factoryStats"></div>
+        <button class="icon-btn" id="factoryCloseBtn" title="Fermer (Échap)" aria-label="Fermer la vue usine">✕</button>
+      </div>
+      <div class="factory-body">
+        <aside class="factory-feed-panel" aria-label="Fil des échanges">
+          <div class="factory-feed-head">
+            <div>
+              <div class="eyebrow">Fil des échanges</div>
+              <h3>Journal en direct</h3>
+            </div>
+            <span class="factory-feed-count" id="factoryFeedCount"></span>
+          </div>
+          <div class="factory-feed-list" id="factoryFeedList"></div>
+        </aside>
+        <div class="factory-stage" id="factoryStage">
+          <canvas id="factoryCanvas" aria-label="Vue isométrique de l'usine"></canvas>
+          <div class="factory-legend" id="factoryLegend"></div>
+          <div class="factory-hint">Échap ou clic sur ✕ pour fermer · cliquer un échange pour le déplier</div>
+        </div>
+      </div>
     </div>
   </div>
 

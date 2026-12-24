@@ -319,7 +319,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
         headers = {"Cache-Control": "no-store"}
         if download:
-            headers["Content-Disposition"] = 'attachment; filename="rapport_autopsie.md"'
+            headers["Content-Disposition"] = f'attachment; filename="{manager.get_report_filename()}"'
         return PlainTextResponse(markdown, media_type="text/markdown; charset=utf-8", headers=headers)
 
     @app.get("/api/events")
