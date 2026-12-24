@@ -24,8 +24,12 @@ n'écrit rien en base et n'influence jamais le moteur déterministe.
   quand ils sont l'agent actif, avec halo, animation de marche/travail et bulle courte.
 - **Oracle du Marché** : tour cristal violette flottante avec anneaux animés et bulle de sa
   dernière pensée (tronquée).
-- **Décor** : bureau (Direction / Compta / Ventes), quai d'expédition avec camion, fond étoilé,
+- **Décor** : bureau (Direction / Compta / Ventes), quai d'expédition avec route de sortie, fond étoilé,
   étiquettes de zones et effets flottants sur ventes, actions, aléas, alertes et livraisons.
+- **Camions d'expédition** : à chaque vente/livraison (`kind = vente`), un camion chargé des caisses
+  du produit livré (couleur V1/G2/T3 + quantité) apparaît au quai, marque un temps de chargement puis
+  part sur la route de sortie en fondu ; un camion vide reste stationné au quai entre deux départs.
+  Les expéditions simultanées sont mises en file et partent l'une après l'autre.
 - **HUD** en haut : tour, trésorerie, agent actif, CNC OK, stock matières.
 - **Légende** en bas : couleurs des rôles et des matières/produits.
 

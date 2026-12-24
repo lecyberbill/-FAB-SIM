@@ -3205,9 +3205,9 @@
     { id: 'CNC-3', worker: 'SOPHIE', x: 12.0, y: 4.2, color: '#d9a7ff' }
   ];
   const FACTORY_RAW_RACKS = [
-    { code: 'ACIER', x: 1.2, y: 4.0 },
-    { code: 'CUIVRE', x: 1.2, y: 6.2 },
-    { code: 'TITANE', x: 1.2, y: 8.4 }
+    { code: 'ACIER', x: 0.9, y: 1.2 },
+    { code: 'CUIVRE', x: 0.9, y: 3.1 },
+    { code: 'TITANE', x: 0.9, y: 5.0 }
   ];
   const FACTORY_PRODUCT_PALLETS = [
     { code: 'V1', x: 8.5, y: 7.0 },
@@ -3219,11 +3219,13 @@
     { role: 'COMPTABLE', label: 'Compta', x: 4.0, y: 7.6 },
     { role: 'VENDEUR', label: 'Ventes', x: 6.0, y: 8.4 }
   ];
+  const FACTORY_TRUCK_START = { x: 11.55, y: 7.95 };
   const factoryApp = {
     open: false, raf: null, lastTs: 0, time: 0, dpr: 1, width: 0, height: 0,
     canvas: null, ctx: null, chars: {}, fx: [], sparks: [], smoke: [],
     lastEventId: null, hudTimer: 0, stars: null, paused: false,
-    feedLastId: null, feedCount: 0, feedTimer: 0
+    feedLastId: null, feedCount: 0, feedTimer: 0,
+    truck: null, truckQueue: [], truckCooldown: 0
   };
   const FACTORY_FEED_SKIP = new Set(['pensee', 'fenetre']);
 
@@ -3370,12 +3372,32 @@
   }
 
   function fZoneAt(x, y) {
-    if (x <= 3 && y >= 3 && y <= 9) return 'raw';
+    if (x <= 3 && y <= 6) return 'raw';
     if (x >= 7 && x <= 14 && y >= 1 && y <= 6) return 'atelier';
     if (x < 8 && y >= 7) return 'office';
     if (x >= 8 && x < 11 && y >= 7) return 'finished';
     if (x >= 11 && y >= 7) return 'dock';
     return 'floor';
+  }
+
+  function fDrawRoad(ctx) {
+    const a = fProject(10.5, 8.02);
+    const b = fProject(21.0, 8.02);
+    const c = fProject(21.0, 9.48);
+    const d = fProject(10.5, 9.48);
+    fPoly(ctx, [a, b, c, d], 'rgba(8, 13, 23, 0.94)', 'rgba(255,179,71,0.24)', 1.2);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,209,121,0.5)';
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([7, 7]);
+    const p1 = fProject(10.9, 8.75);
+    const p2 = fProject(20.6, 8.75);
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+    ctx.restore();
+    fPill(ctx, 'SORTIE', 15.2, 9.0, 0.08, FCOL.amber, { dy: -2, size: 8.5 });
   }
 
   function fDrawFloor(ctx) {
@@ -3403,7 +3425,8 @@
     ctx.shadowBlur = 16;
     ctx.stroke();
     ctx.restore();
-    fPill(ctx, 'STOCK MATIÈRES', 2.1, 3.2, 0.05, FCOL.cyan, { dy: -6, size: 9 });
+    fDrawRoad(ctx);
+    fPill(ctx, 'STOCK MATIÈRES', 4.1, 1.1, 0.05, FCOL.cyan, { dy: -6, size: 9 });
     fPill(ctx, 'ATELIER CNC', 10.6, 1.8, 0.05, FCOL.amber, { dy: -8, size: 9 });
     fPill(ctx, 'BUREAU', 4.0, 7.0, 0.05, FCOL.blue, { dy: -2, size: 9 });
     fPill(ctx, 'PRODUITS FINIS', 9.5, 6.4, 0.05, FCOL.green, { dy: -2, size: 9 });
@@ -3624,20 +3647,81 @@
     if (thought) fBubble(ctx, thought.slice(0, 110), x, y + 0.35, 4.8, FCOL.violet, { maxWidth: 230, size: 9.5, lift: 44 });
   }
 
+  function fDrawTruck(ctx, t, x, y, opts = {}) {
+    const loaded = Boolean(opts.loaded);
+    const product = opts.product || 'V1';
+    const qty = Math.max(1, Math.min(6, num(opts.qty, 1)));
+    const color = ITEM_COLORS[product] || FCOL.cyan;
+    const zBase = 0.04;
+    const shadowP = fProject(x + 1.3, y + 0.8, zBase);
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(shadowP.x, shadowP.y + 6, 48, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    fBox(ctx, x, y, 1.85, 1.1, 0.38, '#2b3e5a', zBase, 0.5);
+    if (loaded) {
+      for (let i = 0; i < Math.min(4, qty); i += 1) {
+        const cx = x + 0.18 + (i % 2) * 0.62;
+        const cy = y + 0.16 + Math.floor(i / 2) * 0.48;
+        fBox(ctx, cx, cy, 0.5, 0.38, 0.3 + (i % 2) * 0.05, color, zBase + 0.38, 0.6);
+      }
+    }
+    fBox(ctx, x + 1.95, y + 0.08, 0.62, 0.96, 0.72, '#3a4c68', zBase, 0.5);
+    const ws = fProject(x + 2.25, y + 0.56, zBase + 0.55);
+    ctx.save();
+    ctx.fillStyle = opts.driving ? '#ffd27d' : 'rgba(77,225,208,0.55)';
+    ctx.shadowColor = opts.driving ? FCOL.amber : FCOL.cyan;
+    ctx.shadowBlur = opts.driving ? 13 : 5;
+    ctx.beginPath();
+    ctx.arc(ws.x, ws.y, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    const wheels = [
+      fProject(x + 0.45, y + 1.12, 0.21),
+      fProject(x + 1.42, y + 1.12, 0.21),
+      fProject(x + 2.28, y + 1.08, 0.21)
+    ];
+    ctx.save();
+    wheels.forEach((p, i) => {
+      ctx.fillStyle = '#060910';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 5.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#40506a';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      if (opts.driving) {
+        const rot = t * 14 + i;
+        ctx.strokeStyle = 'rgba(255,255,255,0.38)';
+        ctx.beginPath();
+        ctx.moveTo(p.x + Math.cos(rot) * 3, p.y + Math.sin(rot) * 3);
+        ctx.lineTo(p.x - Math.cos(rot) * 3, p.y - Math.sin(rot) * 3);
+        ctx.stroke();
+      }
+    });
+    ctx.restore();
+    if (opts.driving) {
+      const ex = fProject(x - 0.2, y + 0.7, 0.35);
+      ctx.save();
+      ctx.fillStyle = 'rgba(148,163,184,0.22)';
+      ctx.beginPath();
+      ctx.arc(ex.x, ex.y, 6 + Math.sin(t * 12) * 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    if (loaded) {
+      fPill(ctx, `${product} × ${qty}`, x + 0.95, y + 0.55, 1.2, color, { dy: -15, size: 9, strong: true });
+    }
+  }
+
   function fDrawDock(ctx, t, snap) {
     const x = 11.4;
     const y = 7.7;
     fBox(ctx, x, y, 3.0, 2.0, 0.16, '#20304a', 0, 0.45);
-    fBox(ctx, x + 0.2, y + 0.25, 1.8, 1.1, 0.75, '#2b3e5a', 0.16, 0.45);
-    fBox(ctx, x + 2.1, y + 0.35, 0.7, 1.0, 0.72, '#3a4c68', 0.16, 0.45);
-    const wheels = [fProject(x + 0.65, y + 1.42, 0.2), fProject(x + 2.0, y + 1.42, 0.2), fProject(x + 2.45, y + 1.42, 0.2)];
-    ctx.save();
-    ctx.fillStyle = '#060910';
-    wheels.forEach((p) => { ctx.beginPath(); ctx.arc(p.x, p.y, 5.5, 0, Math.PI * 2); ctx.fill(); });
-    ctx.restore();
-    fBox(ctx, x + 0.25, y + 1.55, 0.55, 0.4, 0.45, '#2b3f5a', 0.16, 0.45);
-    fBox(ctx, x + 0.9, y + 1.6, 0.55, 0.4, 0.45, ITEM_COLORS.V1 || FCOL.cyan, 0.16, 0.45);
-    fPill(ctx, 'EXPÉDITION', x + 1.5, y + 1.0, 1.35, FCOL.rose, { dy: -10, size: 9 });
+    fBox(ctx, x + 0.12, y + 1.84, 2.76, 0.1, 0.07, FCOL.amber, 0.16, 0.35);
+    fPill(ctx, 'EXPÉDITION', x + 1.5, y + 1.55, 1.0, FCOL.rose, { dy: -8, size: 9 });
   }
 
   function fDrawCharacter(ctx, t, role, char, snap) {
@@ -3765,6 +3849,17 @@
       color = FCOL.green;
       text = 'Vente +€';
       pos = { x: 12.2, y: 7.8, z: 2.2 };
+      if (kind === 'vente') {
+        const match = String(ev.detail || '').match(/(\d+)\s*[×x]\s*(V1|G2|T3)/i);
+        const product = match ? match[2].toUpperCase() : 'V1';
+        const qty = match ? Math.max(1, parseInt(match[1], 10)) : 1;
+        factoryApp.truckQueue.push({
+          product,
+          qty,
+          orderId: payload.order_id ?? null
+        });
+        if (factoryApp.truckQueue.length > 12) factoryApp.truckQueue.shift();
+      }
     } else if (kind === 'alea') {
       color = FCOL.violet;
       text = 'Aléa';
@@ -3869,6 +3964,48 @@
         });
       }
     }
+    if (factoryApp.truckCooldown > 0) factoryApp.truckCooldown = Math.max(0, factoryApp.truckCooldown - dt);
+    if (!factoryApp.truck && factoryApp.truckQueue.length && factoryApp.truckCooldown <= 0) {
+      const next = factoryApp.truckQueue.shift();
+      factoryApp.truck = {
+        ...next,
+        phase: 'loading',
+        elapsed: 0,
+        x: FACTORY_TRUCK_START.x,
+        y: FACTORY_TRUCK_START.y,
+        alpha: 1
+      };
+      factoryApp.fx.push({
+        text: `Camion ${next.product}`,
+        x: 12.2,
+        y: 8.8,
+        z: 1.5,
+        color: ITEM_COLORS[next.product] || FCOL.green,
+        age: 0,
+        life: 1.7
+      });
+    }
+    if (factoryApp.truck) {
+      const tr = factoryApp.truck;
+      tr.elapsed += dt;
+      if (tr.phase === 'loading') {
+        if (tr.elapsed >= 0.35) {
+          tr.phase = 'drive';
+          tr.elapsed = 0;
+        }
+      } else {
+        const duration = 2.3;
+        const progress = Math.min(1, tr.elapsed / duration);
+        const eased = progress * progress * (3 - 2 * progress);
+        tr.x = FACTORY_TRUCK_START.x + eased * 7.4;
+        tr.y = FACTORY_TRUCK_START.y;
+        tr.alpha = progress > 0.78 ? Math.max(0, 1 - (progress - 0.78) / 0.22) : 1;
+        if (progress >= 1) {
+          factoryApp.truck = null;
+          factoryApp.truckCooldown = 0.2;
+        }
+      }
+    }
     const timeline = Array.isArray(snap && snap.timeline) ? snap.timeline : [];
     let maxId = 0;
     timeline.forEach((ev) => { maxId = Math.max(maxId, num(ev.id)); });
@@ -3877,6 +4014,9 @@
       factoryApp.fx = [];
       factoryApp.sparks = [];
       factoryApp.smoke = [];
+      factoryApp.truck = null;
+      factoryApp.truckQueue = [];
+      factoryApp.truckCooldown = 0;
     }
     if (factoryApp.lastEventId === null) factoryApp.lastEventId = maxId;
     const newEvents = timeline
@@ -3986,6 +4126,20 @@
     FACTORY_MACHINES.forEach((m) => add(m.x + m.y + 1.2, () => fDrawMachine(ctx, t, m, snap)));
     add(7.0 + 0.35 + 0.1, () => fDrawOracle(ctx, t, snap));
     add(11.4 + 7.7 + 1.1, () => fDrawDock(ctx, t, snap));
+    const activeTruck = factoryApp.truck;
+    const truckX = activeTruck ? activeTruck.x : FACTORY_TRUCK_START.x;
+    const truckY = activeTruck ? activeTruck.y : FACTORY_TRUCK_START.y;
+    add(truckX + truckY + 1.55, () => {
+      ctx.save();
+      if (activeTruck) ctx.globalAlpha = activeTruck.alpha ?? 1;
+      fDrawTruck(ctx, t, truckX, truckY, {
+        loaded: Boolean(activeTruck),
+        product: activeTruck ? activeTruck.product : 'V1',
+        qty: activeTruck ? activeTruck.qty : 1,
+        driving: Boolean(activeTruck && activeTruck.phase === 'drive')
+      });
+      ctx.restore();
+    });
     ROLE_ORDER.forEach((role) => {
       const ch = factoryApp.chars[role];
       if (!ch) return;
@@ -4131,6 +4285,9 @@
     factoryApp.fx = [];
     factoryApp.sparks = [];
     factoryApp.smoke = [];
+    factoryApp.truck = null;
+    factoryApp.truckQueue = [];
+    factoryApp.truckCooldown = 0;
     factoryApp.lastEventId = null;
     factoryApp.hudTimer = 0;
     factoryApp.stars = null;
