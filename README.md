@@ -1,13 +1,16 @@
 # FAB-SIM
 
+<img width="1679" height="1009" alt="image" src="https://github.com/user-attachments/assets/22ddda7e-43b6-491c-8265-dd6615dea997" />
 
-<img width="1206" height="3281" alt="image" src="https://github.com/user-attachments/assets/43b592df-c7c4-4c2f-b470-ee444ef473a8" />
+
 
 
 > **Fonderie & Automates Boréal** — un banc d'essai pour étudier les **modes de gouvernance entre agents LLM**.
 >
-> *Le casting est loufoque. Le protocole, lui, est sérieux.*
-<img width="1678" height="1009" alt="image" src="https://github.com/user-attachments/assets/d7ecc8a3-1d15-4076-a949-a700e2d8a2ab" />
+*Le casting est loufoque. Le protocole, lui, est sérieux.*
+
+<img width="1674" height="1029" alt="image" src="https://github.com/user-attachments/assets/f799f0ac-179c-46bf-b8c7-1da7bcbacce8" />
+
 
 FAB-SIM n'est pas un jeu de gestion : c'est un **simulateur de gouvernance agentique**.
 Six agents propulsés par des modèles de langage dirigent une PME industrielle fictive, mais ils ne peuvent jamais
