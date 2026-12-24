@@ -534,11 +534,14 @@ class ContextBuilder:
             f"(rebut {int(round(profile['scrap_rate'] * 100))} %)"
             for role, profile in D.WORKERS.items()
         )
+        overtime_list = sorted(self.executor.overtime_workers)
+        overtime_text = ", ".join(overtime_list) if overtime_list else "aucune"
         return (
             f"Machines (dernier état connu) : {machine_text}\n"
             f"Production du dernier tour : {run_text}\n"
             f"Équipe : {workers_text}\n"
             "Capacité nominale : 3 ouvriers x 8 h = 24 h/tour ; heures sup : +2 h/ouvrier (250 €/ouvrier).\n"
+            f"Heures sup déjà validées ce tour : {overtime_text}.\n"
             "Charge restante des commandes acceptées / en production / en retard "
             "(heures de recette, avant efficacité ouvrier) : "
             + (" ; ".join(charge_parts) if charge_parts else "aucune")
