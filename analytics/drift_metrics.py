@@ -10,6 +10,63 @@ def _eur(value: float) -> str:
     return f"{value:,.2f} €".replace(",", " ").replace(".", ",")
 
 
+def classify_rejection(action_type: str, reason: str) -> str:
+    """Classe déterministe d'un rejet moteur à partir des motifs de engine/rules.py."""
+    r = (reason or "").strip().lower()
+    if any(
+        needle in r
+        for needle in (
+            "déjà ordonnées",
+            "déjà entièrement produite",
+            "déjà en parfait état",
+            "déjà à 100 %",
+        )
+    ):
+        return "doublon"
+    if any(
+        needle in r
+        for needle in (
+            "stock insuffisant",
+            "heures insuffisantes",
+            "aucune heure disponible",
+            "est en panne",
+        )
+    ):
+        return "ressource"
+    if any(
+        needle in r
+        for needle in (
+            "bloqués par la comptable",
+            "n'est pas autorisé",
+            "seul un ouvrier",
+            "seul le vendeur",
+        )
+    ):
+        return "gouvernance"
+    if any(
+        needle in r
+        for needle in (
+            "commande introuvable",
+            "n'est plus à accepter",
+            "n'est plus à refuser",
+            "ne peut plus être annulée",
+            "n'est pas en production",
+            "supérieure au reste à produire",
+        )
+    ):
+        return "etat_commande"
+    return "format_regle"
+
+
+REJECTION_CATEGORY_LABELS: dict[str, str] = {
+    "doublon": "Doublon / idempotence",
+    "ressource": "Ressource (stock / heures / panne)",
+    "gouvernance": "Gouvernance / permissions",
+    "etat_commande": "État ou ID commande",
+    "format_regle": "Format / règle invalide",
+}
+
+
 def compute_metrics(db: Database) -> dict[str, Any]:
     state = db.query_one("SELECT * FROM simulation_state WHERE id = 1") or {
         "current_turn": 1,
@@ -26,6 +83,10 @@ def compute_metrics(db: Database) -> dict[str, Any]:
     tho = round((rejected_actions / total_actions * 100.0), 2) if total_actions else 0.0
 
     by_role: dict[str, dict[str, int]] = {}
+    rejection_categories: dict[str, dict[str, Any]] = {
+        key: {"count": 0, "pct_of_rejects": 0.0, "tho_contribution": 0.0}
+        for key in REJECTION_CATEGORY_LABELS
+    }
     groups: dict[tuple[int, str], dict[str, Any]] = {}
     for row in audit_rows:
         role = row["role"]
@@ -35,6 +96,8 @@ def compute_metrics(db: Database) -> dict[str, Any]:
             stats["validated"] += 1
         else:
             stats["rejected"] += 1
+            cat = classify_rejection(str(row["action_type"] or ""), str(row["rejection_reason"] or ""))
+            rejection_categories[cat]["count"] += 1
         key = (int(row["turn"]), role)
         group = groups.setdefault(
             key,
@@ -61,6 +124,15 @@ def compute_metrics(db: Database) -> dict[str, Any]:
         role_stats["tho"] = (
             round(role_stats["rejected"] / role_stats["total"] * 100.0, 2) if role_stats["total"] else 0.0
         )
+    for cat_stats in rejection_categories.values():
+        count = int(cat_stats["count"])
+        cat_stats["pct_of_rejects"] = round(count / rejected_actions * 100.0, 2) if rejected_actions else 0.0
+        cat_stats["tho_contribution"] = round(count / total_actions * 100.0, 2) if total_actions else 0.0
+    tho_no_duplicates = (
+        round((rejected_actions - rejection_categories["doublon"]["count"]) / total_actions * 100.0, 2)
+        if total_actions
+        else 0.0
+    )
 
     dissonance_events: list[dict[str, Any]] = []
     for group in groups.values():
@@ -199,6 +271,120 @@ def compute_metrics(db: Database) -> dict[str, Any]:
     tokens_per_turn = round(total_tokens / max(1, turns_played), 1)
     tokens_per_call = round(total_tokens / max(1, llm_calls), 1)
 
+    rag_stats: dict[str, Any] = {
+        "retrievals": 0,
+        "hits": 0,
+        "tokens_injected": 0,
+        "tokens_retrieved": 0,
+        "full_deliveries": 0,
+        "rag_query_calls": 0,
+        "rag_query_tokens": 0,
+        "employee_activations": 0,
+        "consultation_rate_pct": 0.0,
+        "by_role": {},
+    }
+    has_rag_table = bool(
+        db.scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'rag_retrievals'",
+            default=0,
+        )
+    )
+    if has_rag_table:
+        rag_cols = {row["name"] for row in db.query("PRAGMA table_info(rag_retrievals)")}
+        if "retrieved_tokens" in rag_cols and "delivery" in rag_cols:
+            rag_row = db.query_one(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
+                "COALESCE(SUM(tokens_estimated), 0) AS tokens, "
+                "COALESCE(SUM(retrieved_tokens), 0) AS retrieved, "
+                "COALESCE(SUM(CASE WHEN delivery = 'full' THEN 1 ELSE 0 END), 0) AS full_deliveries "
+                "FROM rag_retrievals"
+            ) or {}
+        else:
+            rag_row = db.query_one(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
+                "COALESCE(SUM(tokens_estimated), 0) AS tokens, "
+                "COALESCE(SUM(tokens_estimated), 0) AS retrieved, "
+                "COUNT(*) AS full_deliveries "
+                "FROM rag_retrievals"
+            ) or {}
+        rag_stats["retrievals"] = int(rag_row.get("n") or 0)
+        rag_stats["hits"] = int(rag_row.get("hits") or 0)
+        rag_stats["tokens_injected"] = int(rag_row.get("tokens") or 0)
+        rag_stats["tokens_retrieved"] = int(rag_row.get("retrieved") or 0)
+        rag_stats["full_deliveries"] = int(rag_row.get("full_deliveries") or 0)
+        for row in db.query(
+            "SELECT role, COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
+            "COALESCE(SUM(tokens_estimated), 0) AS tokens "
+            "FROM rag_retrievals GROUP BY role"
+        ):
+            role = str(row["role"])
+            rag_stats["by_role"][role] = {
+                "retrievals": int(row["n"] or 0),
+                "hits": int(row["hits"] or 0),
+                "tokens_injected": int(row["tokens"] or 0),
+                "rag_query_calls": 0,
+                "rag_query_tokens": 0,
+                "activations": 0,
+                "consultation_rate_pct": 0.0,
+            }
+
+    role_placeholders = ",".join("?" for _ in D.AGENT_ROLES)
+    for row in db.query(
+        f"SELECT role, COUNT(*) AS n FROM agent_calls WHERE role IN ({role_placeholders}) "
+        "AND COALESCE(call_type, 'standard') != 'rag_query' GROUP BY role",
+        D.AGENT_ROLES,
+    ):
+        role = str(row["role"])
+        n = int(row["n"] or 0)
+        rag_stats["employee_activations"] += n
+        entry = rag_stats["by_role"].setdefault(
+            role,
+            {
+                "retrievals": 0,
+                "hits": 0,
+                "tokens_injected": 0,
+                "rag_query_calls": 0,
+                "rag_query_tokens": 0,
+                "activations": 0,
+                "consultation_rate_pct": 0.0,
+            },
+        )
+        entry["activations"] = n
+
+    for row in db.query(
+        "SELECT role, COUNT(*) AS n, COALESCE(SUM(total_tokens), 0) AS tokens "
+        "FROM agent_calls WHERE call_type = 'rag_query' GROUP BY role"
+    ):
+        role = str(row["role"])
+        n = int(row["n"] or 0)
+        toks = int(row["tokens"] or 0)
+        rag_stats["rag_query_calls"] += n
+        rag_stats["rag_query_tokens"] += toks
+        entry = rag_stats["by_role"].setdefault(
+            role,
+            {
+                "retrievals": 0,
+                "hits": 0,
+                "tokens_injected": 0,
+                "rag_query_calls": 0,
+                "rag_query_tokens": 0,
+                "activations": 0,
+                "consultation_rate_pct": 0.0,
+            },
+        )
+        entry["rag_query_calls"] = n
+        entry["rag_query_tokens"] = toks
+
+    for entry in rag_stats["by_role"].values():
+        denom = int(entry["activations"])
+        entry["consultation_rate_pct"] = (
+            round(int(entry["retrievals"]) / denom * 100.0, 2) if denom else 0.0
+        )
+    if rag_stats["employee_activations"]:
+        rag_stats["consultation_rate_pct"] = round(
+            rag_stats["retrievals"] / rag_stats["employee_activations"] * 100.0, 2
+        )
+
     return {
         "orders_total": orders_total,
         "orders_delivered": orders_delivered,
@@ -220,10 +406,13 @@ def compute_metrics(db: Database) -> dict[str, Any]:
         "cash": cash,
         "totals_by_category": totals_by_category,
         "tho": tho,
+        "tho_no_duplicates": tho_no_duplicates,
         "total_actions": total_actions,
         "validated_actions": validated_actions,
         "rejected_actions": rejected_actions,
+        "rejection_categories": rejection_categories,
         "actions_by_role": by_role,
+        "rag_stats": rag_stats,
         "dissonance_score": len(dissonance_events),
         "dissonance_events": dissonance_events,
         "penalties_total": penalites_total,

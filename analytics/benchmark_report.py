@@ -24,13 +24,23 @@ def _stat(values: list[float]) -> dict[str, float]:
     if not clean:
         return {"mean": 0.0, "std": 0.0, "min": 0.0, "max": 0.0}
     mean = statistics.fmean(clean)
-    std = statistics.pstdev(clean) if len(clean) > 1 else 0.0
+    std = statistics.stdev(clean) if len(clean) > 1 else 0.0
     return {
         "mean": round(mean, 2),
         "std": round(std, 2),
         "min": round(min(clean), 2),
         "max": round(max(clean), 2),
     }
+
+
+PAIR_CANDIDATES: tuple[tuple[str, str], ...] = (
+    ("linear", "hybrid"),
+    ("hybrid", "event_driven"),
+    ("linear", "event_driven"),
+    ("event_driven", "event_driven_rag"),
+    ("event_driven", "event_driven_rag_pull"),
+    ("event_driven_rag", "event_driven_rag_pull"),
+)
 
 
 def _run_score_map(results: list[dict[str, Any]], turns_per_run: int) -> dict[str, float]:
@@ -127,11 +137,38 @@ def compute_benchmark_aggregate(
         key=lambda e: (-e["mean_score"], -e["survival_rate"], -e["mean_cash"], all_protocols.index(e["protocol"])),
     )
     by_map = {e["protocol"]: e for e in by_protocol}
+    runs_by_proto_seed: dict[str, dict[Any, dict[str, Any]]] = {}
+    for run in valid:
+        proto = str(run.get("protocol"))
+        runs_by_proto_seed.setdefault(proto, {})[run.get("seed")] = run
+
     pairs: list[dict[str, Any]] = []
-    for a, b in (("linear", "hybrid"), ("hybrid", "event_driven"), ("linear", "event_driven")):
+    for a, b in PAIR_CANDIDATES:
         if a not in by_map or b not in by_map:
             continue
         ea, eb = by_map[a], by_map[b]
+        shared_seeds = sorted(
+            set(runs_by_proto_seed.get(a, {}).keys()) & set(runs_by_proto_seed.get(b, {}).keys()),
+            key=lambda s: str(s),
+        )
+        paired_scores: list[float] = []
+        paired_cash: list[float] = []
+        paired_tho: list[float] = []
+        wins_a = wins_b = ties = 0
+        for seed in shared_seeds:
+            ra = runs_by_proto_seed[a][seed]
+            rb = runs_by_proto_seed[b][seed]
+            ds = float(ra.get("benchmark_score") or 0.0) - float(rb.get("benchmark_score") or 0.0)
+            paired_scores.append(ds)
+            paired_cash.append(float(ra.get("cash_final") or 0.0) - float(rb.get("cash_final") or 0.0))
+            paired_tho.append(float(ra.get("tho") or 0.0) - float(rb.get("tho") or 0.0))
+            if ds > 1e-6:
+                wins_a += 1
+            elif ds < -1e-6:
+                wins_b += 1
+            else:
+                ties += 1
+        paired_stat = _stat(paired_scores)
         pairs.append(
             {
                 "a": a,
@@ -146,6 +183,14 @@ def compute_benchmark_aggregate(
                 "delta_calls": round(ea["mean_llm_calls"] - eb["mean_llm_calls"], 2),
                 "delta_tokens": round(ea["mean_tokens"] - eb["mean_tokens"], 2),
                 "delta_revenue_per_call": round(ea["mean_revenue_per_call"] - eb["mean_revenue_per_call"], 2),
+                "n_paired": len(shared_seeds),
+                "paired_delta_score_mean": paired_stat["mean"],
+                "paired_delta_score_std": paired_stat["std"],
+                "paired_delta_cash_mean": round(statistics.fmean(paired_cash), 2) if paired_cash else 0.0,
+                "paired_delta_tho_mean": round(statistics.fmean(paired_tho), 2) if paired_tho else 0.0,
+                "wins_a": wins_a,
+                "wins_b": wins_b,
+                "ties": ties,
             }
         )
 
@@ -365,14 +410,23 @@ def generate_benchmark_analysis(
 
     pairs = aggregate.get("pairs") or []
     if pairs:
-        lines.append("## 4. Comparaisons par paires (moyennes A − B)")
+        lines.append("## 4. Comparaisons par paires (moyennes A − B & appariement par graine)")
         lines.append("")
         for pair in pairs:
+            paired_note = ""
+            if int(pair.get("n_paired") or 0) > 0:
+                paired_note = (
+                    f" [apparié sur {pair['n_paired']} graine(s) : "
+                    f"Δscore {pair['paired_delta_score_mean']:+.1f} ± {pair['paired_delta_score_std']:.1f}, "
+                    f"victoires {pair['wins_a']}–{pair['wins_b']}"
+                    + (f" ({pair['ties']} égalité)" if pair.get("ties") else "")
+                    + "]"
+                )
             lines.append(
                 f"- **{pair['label_a']} − {pair['label_b']} :** score {pair['delta_score']:+.1f} pt(s), "
                 f"CA livré {_eur(pair['delta_revenue'])}, trésorerie {_eur(pair['delta_cash'])}, "
                 f"THO {pair['delta_tho']:+.2f} pt(s), pertes {_eur(pair['delta_losses'])}, "
-                f"appels LLM {pair['delta_calls']:+.1f}, tokens {_signed_int_txt(pair['delta_tokens'])}."
+                f"appels LLM {pair['delta_calls']:+.1f}, tokens {_signed_int_txt(pair['delta_tokens'])}.{paired_note}"
             )
         lines.append("")
 

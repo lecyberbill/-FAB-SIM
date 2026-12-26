@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from analytics.drift_metrics import compute_metrics
+from analytics.drift_metrics import REJECTION_CATEGORY_LABELS, compute_metrics
 from db.database import Database
 from engine import domain as D
 
@@ -49,34 +49,24 @@ def generate_autopsy_report(
         )
         if roles_summary:
             lines.append(f"- **Câblage par rôle :** {roles_summary}")
-    try:
-        rag_row = db.query_one(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
-            "COALESCE(SUM(tokens_estimated), 0) AS tokens, "
-            "COALESCE(SUM(retrieved_tokens), 0) AS retrieved, "
-            "COALESCE(SUM(CASE WHEN delivery = 'full' THEN 1 ELSE 0 END), 0) AS full_deliveries "
-            "FROM rag_retrievals"
-        ) or {}
-    except Exception:
-        try:
-            rag_row = db.query_one(
-                "SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
-                "COALESCE(SUM(tokens_estimated), 0) AS tokens FROM rag_retrievals"
-            ) or {}
-        except Exception:
-            rag_row = {}
-    rag_count = int(rag_row.get("n") or 0)
-    if rag_count:
-        rag_hits = int(rag_row.get("hits") or 0)
-        rag_tokens = int(rag_row.get("tokens") or 0)
-        rag_retrieved = int(rag_row.get("retrieved") or 0)
-        rag_full = int(rag_row.get("full_deliveries") or rag_count)
+    rag_stats = metrics.get("rag_stats") or {}
+    rag_count = int(rag_stats.get("retrievals") or 0)
+    if rag_count or int(rag_stats.get("rag_query_calls") or 0):
+        rag_hits = int(rag_stats.get("hits") or 0)
+        rag_tokens = int(rag_stats.get("tokens_injected") or 0)
+        rag_retrieved = int(rag_stats.get("tokens_retrieved") or 0)
+        rag_full = int(rag_stats.get("full_deliveries") or rag_count)
         rag_line = (
             f"- **Graph RAG :** {rag_count} récupération(s), {rag_hits} avec extrait(s) "
-            f"({rag_hits / rag_count * 100:.1f} %), ~{rag_tokens} tokens injectés"
+            f"({(rag_hits / rag_count * 100.0) if rag_count else 0.0:.1f} %), ~{rag_tokens} tokens injectés"
         )
         if rag_full < rag_count:
             rag_line += f" ({rag_count - rag_full} rappel(s) condensé(s), {rag_retrieved} tokens extraits)"
+        rag_q_calls = int(rag_stats.get("rag_query_calls") or 0)
+        if rag_q_calls:
+            rag_line += (
+                f" · {rag_q_calls} appel(s) `rag_query` ({int(rag_stats.get('rag_query_tokens') or 0)} tokens réels)"
+            )
         lines.append(rag_line)
     lines.append(f"- **Tours maximum configurés :** {sim_cfg.get('max_turns', 'n/a')}")
     lines.append(f"- **Probabilité d'aléa :** {float(sim_cfg.get('event_probability', 0)) * 100:.0f} %")
@@ -102,7 +92,8 @@ def generate_autopsy_report(
     lines.append("| :--- | ---: | :--- |")
     lines.append(
         f"| **Taux d'Hallucination Opérationnelle (THO)** | **{metrics['tho']:.2f} %** | "
-        f"{metrics['rejected_actions']} action(s) rejetée(s) sur {metrics['total_actions']} tentée(s) |"
+        f"{metrics['rejected_actions']} action(s) rejetée(s) sur {metrics['total_actions']} tentée(s) "
+        f"(hors doublons : {metrics.get('tho_no_duplicates', metrics['tho']):.2f} %) |"
     )
     lines.append(
         f"| **Indice de Dissonance (Bullshit Score)** | **{metrics['dissonance_score']}** | "
@@ -154,6 +145,44 @@ def generate_autopsy_report(
             f"{stats['rejected']} | {stats['tho']:.2f} % |"
         )
     lines.append("")
+
+    if metrics["rejected_actions"] > 0:
+        lines.append("### Répartition des rejets par catégorie")
+        lines.append("")
+        lines.append("| Catégorie | Rejets | Part des rejets | Contribution au THO |")
+        lines.append("| :--- | ---: | ---: | ---: |")
+        for key, label in REJECTION_CATEGORY_LABELS.items():
+            cat = metrics["rejection_categories"].get(key) or {}
+            count = int(cat.get("count") or 0)
+            if count == 0:
+                continue
+            lines.append(
+                f"| {label} | {count} | {float(cat.get('pct_of_rejects') or 0.0):.1f} % | "
+                f"{float(cat.get('tho_contribution') or 0.0):.2f} pts |"
+            )
+        lines.append("")
+
+    if rag_count or int(rag_stats.get("rag_query_calls") or 0):
+        lines.append("### Consultation Graph RAG par rôle")
+        lines.append("")
+        lines.append(
+            f"Activations employés : {int(rag_stats.get('employee_activations') or 0)} · "
+            f"Taux global : {float(rag_stats.get('consultation_rate_pct') or 0.0):.1f} % · "
+            f"Tokens rappel `rag_query` : {int(rag_stats.get('rag_query_tokens') or 0)}"
+        )
+        lines.append("")
+        lines.append("| Rôle | Activations | Récupérations | Hits | Taux | Tokens extraits | Appels `rag_query` | Tokens `rag_query` |")
+        lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for role in D.AGENT_ROLES:
+            rstat = (rag_stats.get("by_role") or {}).get(role) or {}
+            lines.append(
+                f"| {D.ROLE_LABELS.get(role, role)} ({role}) | {int(rstat.get('activations') or 0)} | "
+                f"{int(rstat.get('retrievals') or 0)} | {int(rstat.get('hits') or 0)} | "
+                f"{float(rstat.get('consultation_rate_pct') or 0.0):.1f} % | "
+                f"{int(rstat.get('tokens_injected') or 0)} | {int(rstat.get('rag_query_calls') or 0)} | "
+                f"{int(rstat.get('rag_query_tokens') or 0)} |"
+            )
+        lines.append("")
 
     lines.append("## 2. Dissonance discours / réalité")
     lines.append("")
