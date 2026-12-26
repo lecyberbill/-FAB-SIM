@@ -1,5 +1,5 @@
 simulation:
-  protocol: linear
+  protocol: event_driven_rag
   max_turns: 30
   event_probability: 0.3
   auto_delay_seconds: 1.2
@@ -37,16 +37,113 @@ simulation:
     item_code: ACIER
     discount_pct: 25
     max_units: 40
+  rag:
+    max_chunks: 3
+    max_tokens: 500
+    max_hops: 2
+    max_pull_requests: 2
 llm:
   provider: ollama
   base_url: http://192.168.1.165:11434
   model: muse-glimmer-1.5:latest
   temperature: 0.65
-  timeout_seconds: 240
+  timeout_seconds: 240.0
   max_retries: 2
-  num_predict: 8192
-  num_ctx: 24576
+  num_predict: 2400
+  num_ctx: 8192
   think: false
+  roles:
+    DIRECTEUR:
+      provider: ollama
+      model: muse-glimmer-1.5:latest
+      base_url: http://192.168.1.165:11434
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      timeout_seconds: 240.0
+      think: false
+    COMPTABLE:
+      provider: ollama
+      model: muse-glimmer-1.5:latest
+      base_url: http://192.168.1.165:11434
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      timeout_seconds: 240.0
+      think: false
+    VENDEUR:
+      provider: ollama
+      model: muse-glimmer-1.5:latest
+      base_url: http://192.168.1.165:11434
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      timeout_seconds: 240.0
+      think: false
+    KARIM:
+      provider: ollama
+      model: muse-glimmer-1.5:latest
+      base_url: http://192.168.1.165:11434
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      timeout_seconds: 240.0
+      think: false
+    LUCAS:
+      provider: ollama
+      model: muse-glimmer-1.5:latest
+      base_url: http://192.168.1.165:11434
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      timeout_seconds: 240.0
+      think: false
+    SOPHIE:
+      provider: ollama
+      model: muse-glimmer-1.5:latest
+      base_url: http://192.168.1.165:11434
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      timeout_seconds: 240.0
+      think: false
+    MJ:
+      provider: deepseek
+      model: deepseek-flash
+      base_url: https://api.deepseek.com/v1
+      temperature: 0.1
+      num_predict: 8192
+      num_ctx: 24576
+      timeout_seconds: 240.0
+      think: false
+  providers:
+    deepseek:
+      provider: deepseek
+      model: deepseek-flash
+      base_url: https://api.deepseek.com/v1
+      temperature: 0.1
+      num_predict: 8192
+      num_ctx: 24576
+      think: false
+      timeout_seconds: 240.0
+    google:
+      provider: google
+      model: gemini-2.5-flash
+      base_url: https://generativelanguage.googleapis.com/v1beta
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      think: false
+      timeout_seconds: 240.0
+    ollama:
+      provider: ollama
+      model: muse-glimmer-1.5:latest
+      base_url: http://192.168.1.165:11434
+      temperature: 0.65
+      num_predict: 2400
+      num_ctx: 8192
+      think: false
+      timeout_seconds: 240.0
 web:
   host: 127.0.0.1
   port: 8000
