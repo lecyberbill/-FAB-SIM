@@ -96,6 +96,8 @@ flowchart LR
 > Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
+> **[docs/run-20261226-ablation-rag-s42-s43.md](docs/run-20261226-ablation-rag-s42-s43.md)** — analyse appariée de l'ablation Graph RAG (`seed 42` & `seed 43`, 15 tours, Oraclator).
+>
 > **[docs/run-20261226-seed42-6modes.md](docs/run-20261226-seed42-6modes.md)** — synthèse complète des 6 modes (`seed 42`, 15 tours, Oracle déterministe).
 >
 > **[docs/run-20261224-rag-pull.md](docs/run-20261224-rag-pull.md)** — résumé commenté du précédent run Graph RAG pull.
