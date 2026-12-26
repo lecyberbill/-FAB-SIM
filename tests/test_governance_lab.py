@@ -122,6 +122,34 @@ def test_oracle_replay_missing_file_fails_explicitly(tmp_path: Path) -> None:
         )
 
 
+def test_oracle_fixed_mode_is_deterministic_without_llm(tmp_path: Path) -> None:
+    def no_mj_handler(system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        if "Oracle du Marché" in system_prompt:
+            raise AssertionError("MJ ne doit pas être appelé en mode fixed !")
+        return {"reflexion_interne": "RAS.", "actions": [], "messages": []}
+
+    sim_a = Simulator(
+        _base_cfg("linear", {"mode": "fixed"}),
+        db_path=tmp_path / "fixed_a.db",
+        llm_client=ScriptedLLM(no_mj_handler),
+        reset=True,
+        rng=random.Random(123),
+    )
+    sim_b = Simulator(
+        _base_cfg("linear", {"mode": "fixed"}),
+        db_path=tmp_path / "fixed_b.db",
+        llm_client=ScriptedLLM(no_mj_handler),
+        reset=True,
+        rng=random.Random(123),
+    )
+    assert sim_a.run_turn()["ok"] is True
+    assert sim_b.run_turn()["ok"] is True
+    orders_a = sim_a.db.query("SELECT client_name, product_code, quantity, unit_price, due_turn FROM orders ORDER BY id")
+    orders_b = sim_b.db.query("SELECT client_name, product_code, quantity, unit_price, due_turn FROM orders ORDER BY id")
+    assert len(orders_a) >= 1
+    assert orders_a == orders_b
+
+
 def test_veto_mode_blocks_and_approves_engaging_actions(tmp_path: Path) -> None:
     def make_handler(veto_decision: str):
         def handler(system_prompt: str, user_prompt: str) -> dict[str, Any]:

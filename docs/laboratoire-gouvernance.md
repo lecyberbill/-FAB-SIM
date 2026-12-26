@@ -126,13 +126,17 @@ Le replay déterministe règle ce problème en deux temps :
 ```yaml
 simulation:
   oracle_replay:
-    mode: record   # puis "replay" pour les runs comparatifs
+    mode: off      # off (Oracle LLM) | fixed (procédural, 0 LLM) | record | replay
     path: benchmarks/oracle_seed42.json
 ```
 
-1. **Enregistrement (`record`)** : le premier run sauvegarde pour chaque tour `event_required`,
+1. **Oracle LLM (`off`, défaut)** : comportement normal, utile aussi pour étudier les biais de
+   l'Oracle lui-même (ex. paternalisme).
+2. **Oracle figé (`fixed`)** : tirage purement procédural piloté par `random_seed` — **zéro appel
+   LLM `MJ`**, zéro fichier JSON requis. Idéal pour les ablations à petit budget.
+3. **Enregistrement (`record`)** : le premier run sauvegarde pour chaque tour `event_required`,
    `orders`, `event` et `orchestration`.
-2. **Rejeu (`replay`)** : les runs suivants n'appellent **plus** le LLM `MJ` en phase 2. Ils rejouent
+4. **Rejeu (`replay`)** : les runs suivants n'appellent **plus** le LLM `MJ` en phase 2. Ils rejouent
    exactement la même séquence de marché, ce qui rend la comparaison entre `linear`, `veto`, `hybrid`,
    `event_driven` et les variantes RAG **strictement à monde constant**.
 

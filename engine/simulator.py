@@ -296,8 +296,11 @@ class Simulator:
 
         raw_replay = sim_cfg.get("oracle_replay") if isinstance(sim_cfg.get("oracle_replay"), dict) else {}
         replay_mode = str(raw_replay.get("mode", "off") or "off").strip().lower()
-        if replay_mode not in ("off", "record", "replay"):
-            raise ValueError(f"simulation.oracle_replay.mode invalide : {replay_mode!r} (attendu : off, record, replay)")
+        if replay_mode not in ("off", "record", "replay", "fixed"):
+            raise ValueError(
+                f"simulation.oracle_replay.mode invalide : {replay_mode!r} "
+                "(attendu : off, record, replay, fixed)"
+            )
         self.oracle_replay_mode = replay_mode
         raw_replay_path = str(raw_replay.get("path", "") or "").strip()
         self.oracle_replay_path: Path | None = None
@@ -677,7 +680,23 @@ class Simulator:
         thought = ""
         orch_record: dict[str, Any] | None = None
 
-        if self.oracle_replay_mode == "replay":
+        if self.oracle_replay_mode == "fixed":
+            event_required = self.rng.random() < self.event_probability
+            order_count = self.rng.randint(1, 2)
+            new_orders = self._fallback_orders(turn, order_count)
+            event = self._fallback_event(turn) if event_required else None
+            self._timeline(
+                turn,
+                2,
+                "marche",
+                "MJ",
+                "Oracle du Marché (mode figé déterministe)",
+                f"Tirage procédural tour {turn} : {len(new_orders)} commande(s)"
+                + (f", aléa {event.type}." if event is not None else ", aucun aléa."),
+                severity="muted",
+                payload={"fixed": True},
+            )
+        elif self.oracle_replay_mode == "replay":
             record = self._oracle_records.get(str(turn))
             if not isinstance(record, dict):
                 raise RuntimeError(

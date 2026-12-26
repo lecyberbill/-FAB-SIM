@@ -2129,8 +2129,8 @@ class SimulationManager:
                 if isinstance(sim_ov.get("oracle_replay"), dict):
                     rep_ov = sim_ov["oracle_replay"]
                     rep_mode = str(rep_ov.get("mode", "off") or "off").strip().lower()
-                    if rep_mode not in ("off", "record", "replay"):
-                        raise ValueError("oracle_replay.mode invalide. Valeurs possibles : off, record, replay.")
+                    if rep_mode not in ("off", "record", "replay", "fixed"):
+                        raise ValueError("oracle_replay.mode invalide. Valeurs possibles : off, record, replay, fixed.")
                     rep_path = str(rep_ov.get("path", "") or "").strip()
                     if rep_mode in ("record", "replay") and not rep_path:
                         raise ValueError(f"Un chemin de fichier JSON est requis pour oracle_replay.mode = {rep_mode!r}.")

@@ -2367,9 +2367,10 @@
         <div class="form-section-title">Laboratoire &amp; reproductibilité</div>
         <div class="form-field"><label for="setOracleReplayMode">Replay Oracle</label>
           <select id="setOracleReplayMode" name="oracle_replay_mode">
-            <option value="off" ${(simSettings.oracle_replay?.mode || 'off') === 'off' ? 'selected' : ''}>Désactivé (normal)</option>
-            <option value="record" ${simSettings.oracle_replay?.mode === 'record' ? 'selected' : ''}>Enregistrer (record)</option>
-            <option value="replay" ${simSettings.oracle_replay?.mode === 'replay' ? 'selected' : ''}>Rejouer (replay)</option>
+            <option value="off" ${(simSettings.oracle_replay?.mode || 'off') === 'off' ? 'selected' : ''}>Désactivé (Oracle LLM)</option>
+            <option value="fixed" ${simSettings.oracle_replay?.mode === 'fixed' ? 'selected' : ''}>Figé (déterministe, 0 LLM)</option>
+            <option value="record" ${simSettings.oracle_replay?.mode === 'record' ? 'selected' : ''}>Enregistrer (record JSON)</option>
+            <option value="replay" ${simSettings.oracle_replay?.mode === 'replay' ? 'selected' : ''}>Rejouer (replay JSON)</option>
           </select>
         </div>
         <div class="form-field"><label for="setOracleReplayPath">Fichier de trace Oracle (JSON)</label><input id="setOracleReplayPath" name="oracle_replay_path" type="text" placeholder="benchmarks/oracle_seed42.json" value="${esc(simSettings.oracle_replay?.path || '')}"></div>
