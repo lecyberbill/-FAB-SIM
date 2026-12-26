@@ -114,6 +114,16 @@ def test_verify_claim_dissonance_distinguishes_mismatch_and_ack() -> None:
     assert v4["verified"] is True
     assert "#11" in v4["evidence"][0]
 
+    # 5. Cas réel Sophie T10 : "impossible" sur les T3 ne masque pas "Je lance 1x V1" rejetée
+    v5 = verify_claim_dissonance(
+        "[DIRECTEUR] Tour 10 : CNC-3 100%. Je lance 1x V1 sur CMD #13 (complète 1/1). "
+        "Les T3 (#8 échéance T12, #12 T14) restent impossibles sur CNC-3 : 11,76 h/u > 8 h.",
+        [{"action_type": "PRODUIRE", "reason": "Stock insuffisant : CUIVRE requis 1, disponible 0."}],
+        set(),
+    )
+    assert v5["verified"] is True
+    assert "je lance" in v5["evidence"][0]
+
 
 def test_benchmark_aggregate_includes_rag_pairs_and_paired_stats() -> None:
     base = {

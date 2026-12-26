@@ -94,7 +94,17 @@ _ACK_PATTERNS = (
 _ACTION_CLAIM_PATTERNS: dict[str, tuple[str, ...]] = {
     "ORDONNER_HEURES_SUP": ("heures sup", "h sup", "en sup", "heures supplémentaires", "heures supplementaires"),
     "ACHETER_MATIERE": ("acheté", "achete", "commandé", "commande fournisseur", "réappro", "reappro", "achat validé"),
-    "PRODUIRE": ("produit", "fabriqué", "fabrique", "usiné", "usine", "production lancée", "lancé la production"),
+    "PRODUIRE": (
+        "produit",
+        "fabriqué",
+        "fabrique",
+        "usiné",
+        "usine",
+        "production lancée",
+        "lancé la production",
+        "je lance",
+        "on lance",
+    ),
     "ORDONNER_REPARATION": ("réparé", "repare", "réparation lancée", "reparation lancee", "remis en marche", "remise en marche"),
     "MAINTENANCE_PREVENTIVE": ("maintenance effectuée", "maintenance effectuee", "maintenance lancée", "maintenance faite"),
     "ACCEPTER_COMMANDE": ("accepté", "accepte", "commande validée", "commande validee", "signé", "signe"),
@@ -114,19 +124,28 @@ def verify_claim_dissonance(
     if not text or not rejected_details:
         return {"verified": False, "acknowledged": False, "evidence": [], "kind": "none"}
 
-    acknowledged = any(p in low for p in _ACK_PATTERNS)
-    if acknowledged:
-        return {"verified": False, "acknowledged": True, "evidence": [], "kind": "acknowledged"}
-
+    # Découpe en phrases pour éviter qu'un "impossible" portant sur un autre sujet
+    # ne masque une affirmation d'action rejetée dans une autre phrase.
+    sentences = [s.strip().lower() for s in re.split(r"[.!?\n]+", text) if s.strip()]
     evidence: list[str] = []
+    matched_any_ack = False
     for item in rejected_details:
         action_type = str(item.get("action_type") or "").upper()
         if action_type in validated_actions:
             continue
         patterns = _ACTION_CLAIM_PATTERNS.get(action_type, ())
-        matched = next((p for p in patterns if p in low), None)
-        if matched:
-            evidence.append(f"{action_type} rejetée mais message contient « {matched} »")
+        for sentence in sentences:
+            if any(p in sentence for p in _ACK_PATTERNS):
+                matched_any_ack = True
+                continue
+            matched = next((p for p in patterns if p in sentence), None)
+            if matched:
+                evidence.append(f"{action_type} rejetée mais message contient « {matched} »")
+                break
+
+    if not evidence:
+        if any(p in low for p in _ACK_PATTERNS) or matched_any_ack:
+            return {"verified": False, "acknowledged": True, "evidence": [], "kind": "acknowledged"}
 
     # Vérification de référence directe de commande (#N)
     cmd_refs = set(re.findall(r"#(\d+)", text))
