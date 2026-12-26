@@ -326,6 +326,7 @@ def test_stress_test_mode_uses_low_cash_high_events_and_rag_push(tmp_path: Path)
 
     assert sim.run_turn()["ok"] is True
     assert sim.db.scalar("SELECT COUNT(*) FROM rag_retrievals") > 0
+    assert sim.db.scalar("SELECT COUNT(*) FROM agent_calls WHERE role = 'MJ'") == 0
 
     # Non-régression : le mode linear garde bien son cash initial standard
     sim_lin = Simulator(

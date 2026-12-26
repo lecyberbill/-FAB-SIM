@@ -304,6 +304,8 @@ class Simulator:
                 "(attendu : off, record, replay, fixed)"
             )
         self.oracle_replay_mode = replay_mode
+        if self.oracle_replay_mode == "fixed":
+            self.event_cfg["mj_intervient"] = False
         raw_replay_path = str(raw_replay.get("path", "") or "").strip()
         self.oracle_replay_path: Path | None = None
         self._oracle_records: dict[str, dict[str, Any]] = {}
