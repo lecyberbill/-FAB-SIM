@@ -52,18 +52,32 @@ def generate_autopsy_report(
     try:
         rag_row = db.query_one(
             "SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
-            "COALESCE(SUM(tokens_estimated), 0) AS tokens FROM rag_retrievals"
+            "COALESCE(SUM(tokens_estimated), 0) AS tokens, "
+            "COALESCE(SUM(retrieved_tokens), 0) AS retrieved, "
+            "COALESCE(SUM(CASE WHEN delivery = 'full' THEN 1 ELSE 0 END), 0) AS full_deliveries "
+            "FROM rag_retrievals"
         ) or {}
     except Exception:
-        rag_row = {}
+        try:
+            rag_row = db.query_one(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(hit), 0) AS hits, "
+                "COALESCE(SUM(tokens_estimated), 0) AS tokens FROM rag_retrievals"
+            ) or {}
+        except Exception:
+            rag_row = {}
     rag_count = int(rag_row.get("n") or 0)
     if rag_count:
         rag_hits = int(rag_row.get("hits") or 0)
         rag_tokens = int(rag_row.get("tokens") or 0)
-        lines.append(
+        rag_retrieved = int(rag_row.get("retrieved") or 0)
+        rag_full = int(rag_row.get("full_deliveries") or rag_count)
+        rag_line = (
             f"- **Graph RAG :** {rag_count} récupération(s), {rag_hits} avec extrait(s) "
             f"({rag_hits / rag_count * 100:.1f} %), ~{rag_tokens} tokens injectés"
         )
+        if rag_full < rag_count:
+            rag_line += f" ({rag_count - rag_full} rappel(s) condensé(s), {rag_retrieved} tokens extraits)"
+        lines.append(rag_line)
     lines.append(f"- **Tours maximum configurés :** {sim_cfg.get('max_turns', 'n/a')}")
     lines.append(f"- **Probabilité d'aléa :** {float(sim_cfg.get('event_probability', 0)) * 100:.0f} %")
     protocol_id = str(sim_cfg.get("protocol", "linear") or "linear")

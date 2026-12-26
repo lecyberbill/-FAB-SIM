@@ -187,6 +187,8 @@ CREATE TABLE IF NOT EXISTS rag_retrievals (
     nodes_json TEXT NOT NULL DEFAULT '[]',
     doc_ids_json TEXT NOT NULL DEFAULT '[]',
     tokens_estimated INTEGER NOT NULL DEFAULT 0,
+    retrieved_tokens INTEGER NOT NULL DEFAULT 0,
+    delivery TEXT NOT NULL DEFAULT 'full',
     hit INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

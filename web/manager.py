@@ -133,7 +133,15 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         **promo,
     }
     rag = sim.get("rag") if isinstance(sim.get("rag"), dict) else {}
-    sim["rag"] = {"max_chunks": 3, "max_tokens": 500, "max_hops": 2, "max_pull_requests": 2, **rag}
+    sim["rag"] = {
+        "max_chunks": 3,
+        "max_tokens": 500,
+        "max_hops": 2,
+        "max_pull_requests": 2,
+        "adaptive_push": True,
+        "push_repeat": "compact",
+        **rag,
+    }
     return data
 
 

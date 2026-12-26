@@ -63,6 +63,15 @@ class Database:
             for column in ("provider", "model"):
                 if column not in call_columns:
                     self.conn.execute(f"ALTER TABLE agent_calls ADD COLUMN {column} TEXT")
+            rag_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(rag_retrievals)")}
+            if "retrieved_tokens" not in rag_columns:
+                self.conn.execute(
+                    "ALTER TABLE rag_retrievals ADD COLUMN retrieved_tokens INTEGER NOT NULL DEFAULT 0"
+                )
+            if "delivery" not in rag_columns:
+                self.conn.execute(
+                    "ALTER TABLE rag_retrievals ADD COLUMN delivery TEXT NOT NULL DEFAULT 'full'"
+                )
 
     def close(self) -> None:
         with self._lock:

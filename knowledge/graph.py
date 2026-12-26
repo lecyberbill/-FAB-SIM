@@ -63,7 +63,9 @@ class RetrievalResult:
     chunks: list[RetrievedChunk] = field(default_factory=list)
     query: str = ""
     tokens_estimate: int = 0
+    retrieved_tokens: int = 0
     budget_tokens: int = 0
+    delivery: str = "full"
 
     @property
     def hit(self) -> bool:
@@ -79,7 +81,9 @@ class RetrievalResult:
             "doc_ids": [chunk.doc_id for chunk in self.chunks],
             "chunks": [chunk.as_dict() for chunk in self.chunks],
             "tokens_estimate": self.tokens_estimate,
+            "retrieved_tokens": self.retrieved_tokens,
             "budget_tokens": self.budget_tokens,
+            "delivery": self.delivery,
             "hit": self.hit,
         }
 
@@ -203,41 +207,120 @@ class GraphRAGRetriever:
         return list(dict.fromkeys(seeds))
 
     def _dynamic_seeds(self, role: str, db: Any, turn: int) -> list[str]:
+        """Seeds adaptatifs dérivés de la situation réelle (stock, commandes, machines)."""
         seeds: list[str] = []
         role_upper = role.upper()
-        if role_upper in ("DIRECTEUR", "COMPTABLE", "VENDEUR"):
-            try:
-                rows = db.query(
-                    "SELECT product_code, quantity, quantity_produced FROM orders "
-                    "WHERE status IN ('ACCEPTED', 'IN_PRODUCTION', 'LATE', 'PROPOSED') ORDER BY id DESC LIMIT 30"
-                )
-            except Exception:
-                rows = []
-            for row in rows:
-                remaining = max(0, int(row["quantity"] or 0) - int(row["quantity_produced"] or 0))
-                if remaining > 0:
-                    product = f"product:{row['product_code']}"
-                    if product in self.nodes:
-                        seeds.append(product)
-            try:
-                raw_rows = db.query("SELECT item_code, quantity FROM inventory WHERE item_type = 'RAW'")
-            except Exception:
-                raw_rows = []
-            for row in raw_rows:
-                if int(row["quantity"] or 0) <= 5:
-                    raw = f"raw:{row['item_code']}"
-                    if raw in self.nodes:
-                        seeds.append(raw)
-        if role_upper in ("KARIM", "LUCAS", "SOPHIE"):
-            try:
-                from engine import domain as D
 
-                machine = D.WORKERS[role_upper]["machine"]
-                machine_node = f"machine:{machine}"
-                if machine_node in self.nodes:
-                    seeds.append(machine_node)
-            except Exception:
-                pass
+        def add(node: str) -> None:
+            if node in self.nodes and node not in seeds:
+                seeds.append(node)
+
+        try:
+            orders = db.query(
+                "SELECT product_code, status, quantity, quantity_produced, due_turn FROM orders "
+                "WHERE status IN ('PROPOSED', 'ACCEPTED', 'IN_PRODUCTION', 'LATE') "
+                "ORDER BY due_turn ASC, id ASC LIMIT 60"
+            )
+        except Exception:
+            orders = []
+        active = [
+            row for row in orders
+            if row.get("status") in ("ACCEPTED", "IN_PRODUCTION", "LATE")
+            and max(0, int(row.get("quantity") or 0) - int(row.get("quantity_produced") or 0)) > 0
+        ]
+        proposed = [row for row in orders if row.get("status") == "PROPOSED"]
+        late = [
+            row for row in active
+            if row.get("status") == "LATE" or int(row.get("due_turn") or 999) < int(turn or 0)
+        ]
+
+        try:
+            raw_rows = db.query("SELECT item_code, quantity FROM inventory WHERE item_type = 'RAW'")
+        except Exception:
+            raw_rows = []
+        raw_qty = {str(row["item_code"]): int(row["quantity"] or 0) for row in raw_rows}
+        try:
+            transit_rows = db.query(
+                "SELECT item_code, SUM(quantity) AS qty FROM supplier_orders "
+                "WHERE status IN ('IN_TRANSIT', 'DELAYED') GROUP BY item_code"
+            )
+        except Exception:
+            transit_rows = []
+        transit = {str(row["item_code"]): int(row["qty"] or 0) for row in transit_rows}
+        try:
+            from engine import domain as D
+
+            needs = {code: 0 for code in D.RAW_ITEMS}
+            for row in active:
+                remaining = max(0, int(row.get("quantity") or 0) - int(row.get("quantity_produced") or 0))
+                recipe = D.PRODUCTS.get(str(row.get("product_code")), {}).get("recipe", {})
+                for item, qty in recipe.items():
+                    needs[item] = needs.get(item, 0) + int(qty) * remaining
+            shortages = {
+                code: max(0, needs.get(code, 0) - raw_qty.get(code, 0) - transit.get(code, 0))
+                for code in needs
+            }
+        except Exception:
+            D = None
+            shortages = {}
+
+        try:
+            machines = db.query("SELECT id, health, status FROM machines ORDER BY id")
+        except Exception:
+            machines = []
+
+        if role_upper in ("DIRECTEUR", "COMPTABLE"):
+            for row in active[:4]:
+                add(f"product:{row.get('product_code')}")
+            if any(value > 0 for value in shortages.values()):
+                add("procedure:ACHATS")
+                for code, missing in shortages.items():
+                    if missing > 0:
+                        add(f"raw:{code}")
+            if late:
+                add("procedure:ANNULATION")
+                add("procedure:COMPTA")
+                for row in late[:3]:
+                    add(f"product:{row.get('product_code')}")
+            if role_upper == "DIRECTEUR" and (late or any(row.get("status") == "IN_PRODUCTION" for row in active)):
+                add("procedure:HEURES_SUP")
+            for machine in machines:
+                if machine.get("status") == "BROKEN" or int(machine.get("health") or 100) <= 50:
+                    add(f"machine:{machine.get('id')}")
+                    add("procedure:MAINTENANCE")
+            if not active and not proposed:
+                for raw_code in raw_qty:
+                    add(f"raw:{raw_code}")
+        elif role_upper == "VENDEUR":
+            for row in (proposed or active)[:5]:
+                add(f"product:{row.get('product_code')}")
+            if proposed:
+                add("procedure:VENTE")
+            if active or proposed:
+                add("procedure:EXPEDITION")
+            if late:
+                add("procedure:COMPTA")
+        elif role_upper in ("KARIM", "LUCAS", "SOPHIE"):
+            if D is not None:
+                own_machine = D.WORKERS[role_upper]["machine"]
+            else:
+                own_machine = {"KARIM": "CNC-1", "LUCAS": "CNC-2", "SOPHIE": "CNC-3"}[role_upper]
+            add(f"machine:{own_machine}")
+            add("procedure:ATELIER")
+            for row in (active or [])[:4]:
+                if row.get("status") in ("IN_PRODUCTION", "LATE"):
+                    add(f"product:{row.get('product_code')}")
+            own_state = next((m for m in machines if m.get("id") == own_machine), None)
+            if own_state and (
+                own_state.get("status") == "BROKEN" or int(own_state.get("health") or 100) <= 70
+            ):
+                add("procedure:MAINTENANCE")
+        elif role_upper == "MJ":
+            for row in active[:4]:
+                add(f"product:{row.get('product_code')}")
+            for code, missing in shortages.items():
+                if missing > 0:
+                    add(f"raw:{code}")
         return seeds
 
     def _role_base_seeds(self, role: str) -> list[str]:
@@ -292,20 +375,30 @@ class GraphRAGRetriever:
         max_chunks: int | None = None,
         max_tokens: int | None = None,
         max_hops: int | None = None,
+        adaptive: bool = True,
     ) -> RetrievalResult:
         limit_chunks = max(1, int(max_chunks if max_chunks is not None else self.default_max_chunks))
         budget = max(80, int(max_tokens if max_tokens is not None else self.default_max_tokens))
         hops = max(1, min(3, int(max_hops if max_hops is not None else self.default_max_hops)))
-        if seeds:
-            seed_values = list(seeds)
-        elif mode == "pull":
-            seed_values = []
+        if mode == "pull":
+            seed_values = list(seeds) if seeds else []
+            if query:
+                seed_values = seed_values + [query]
+            include_dynamic = False
+        elif adaptive and db is not None:
+            dynamic = self._dynamic_seeds(role, db, turn)
+            if seeds:
+                seed_values = list(seeds) + dynamic
+            elif dynamic:
+                seed_values = dynamic
+            else:
+                seed_values = self._role_base_seeds(role)
+            include_dynamic = False
         else:
-            seed_values = self._role_base_seeds(role)
-        if mode == "pull" and query:
-            seed_values = seed_values + [query]
+            seed_values = list(seeds) if seeds else self._role_base_seeds(role)
+            include_dynamic = True
         resolved = self._resolve_entities(
-            seed_values, role, db, turn, include_dynamic=(mode != "pull")
+            seed_values, role, db, turn, include_dynamic=include_dynamic
         )
         distances = self._traverse(resolved, hops)
         weights = {node: max(0.3, 2.5 / (1 + distance)) for node, distance in distances.items()}
@@ -358,7 +451,9 @@ class GraphRAGRetriever:
             chunks=selected,
             query=query,
             tokens_estimate=used_tokens,
+            retrieved_tokens=used_tokens,
             budget_tokens=budget,
+            delivery="full",
         )
 
     def retrieve_push(
@@ -370,6 +465,7 @@ class GraphRAGRetriever:
         max_chunks: int | None = None,
         max_tokens: int | None = None,
         max_hops: int | None = None,
+        adaptive: bool = True,
     ) -> RetrievalResult:
         return self.retrieve(
             role,
@@ -379,6 +475,7 @@ class GraphRAGRetriever:
             max_chunks=max_chunks,
             max_tokens=max_tokens,
             max_hops=max_hops,
+            adaptive=adaptive,
         )
 
     def retrieve_pull(
@@ -480,7 +577,9 @@ class GraphRAGRetriever:
             chunks=selected,
             query=" | ".join(queries),
             tokens_estimate=used_tokens,
+            retrieved_tokens=used_tokens,
             budget_tokens=budget,
+            delivery="full",
         )
 
     def format_context(self, result: RetrievalResult) -> str:

@@ -147,7 +147,29 @@ simulation:
     max_tokens: 500
     max_hops: 2
     max_pull_requests: 2
+    adaptive_push: true      # seeds dérivés de la situation réelle (commandes, stocks, machines)
+    push_repeat: compact     # full | compact | omit — si la même sélection est déjà injectée au rôle
 ```
+
+### Push adaptatif et déduplication (V1)
+
+- **`adaptive_push: true`** : les nœuds d'entrée ne sont plus une liste statique par rôle.
+  Ils sont dérivés de la situation : produits des commandes actives/en retard, matières en manque
+  net, commandes fournisseurs en transit, machines usées ou en panne, procédures concernées
+  (annulation, achats, maintenance, heures sup).
+  Avec `adaptive_push: false`, l'ancien comportement (seeds de rôle + seeds dynamiques) reste
+  disponible pour comparaison/ablation.
+- **`push_repeat`** : lorsqu'une activation retrouve exactement les mêmes chunks que l'activation
+  précédente pour le même rôle :
+  - `full` : réinjecte tout le texte (comportement d'origine) ;
+  - `compact` (défaut) : n'injecte qu'un rappel avec source + titre, sans répéter le corps ;
+  - `omit` : ne réinjecte plus les extraits, seulement la mention qu'aucun nouvel extrait n'est
+    pertinent.
+  `rag_retrievals` distingue `delivery` (`full` / `compact` / `omit`), `tokens_estimated`
+  (tokens réellement injectés) et `retrieved_tokens` (ce que la récupération aurait coûté).
+  À noter : chaque appel LLM étant stateless, `compact`/`omit` retirent le texte des règles du
+  contexte ; c'est une variable expérimentale à évaluer (coût vs rappel des règles), pas un
+  correctif neutre.
 
 Pour lancer un mode : choisir **Événementiel + Graph RAG (push)** ou
 **Événementiel + Graph RAG (pull)** dans le sélecteur Mode, ou `protocol: event_driven_rag` /

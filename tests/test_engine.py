@@ -66,6 +66,7 @@ def make_sim(
     hybrid: dict[str, Any] | None = None,
     event_driven: dict[str, Any] | None = None,
     promo: dict[str, Any] | None = None,
+    rag: dict[str, Any] | None = None,
 ) -> Simulator:
     sim_cfg: dict[str, Any] = {
         "protocol": protocol,
@@ -80,6 +81,8 @@ def make_sim(
         sim_cfg["event_driven"] = event_driven
     if promo is not None:
         sim_cfg["promo"] = promo
+    if rag is not None:
+        sim_cfg["rag"] = rag
     config = {
         "simulation": sim_cfg,
         "llm": {
@@ -819,6 +822,35 @@ def test_event_driven_rag_pull_queries_then_decides(tmp_path: Path) -> None:
     )
     assert sim2.run_turn()["ok"] is True
     assert sim2.db.scalar("SELECT COUNT(*) FROM rag_retrievals") == 0
+
+
+def test_event_driven_rag_push_compacts_unchanged_excerpts(tmp_path: Path) -> None:
+    event_cfg = {
+        "max_activations": 6,
+        "max_calls_per_agent": 1,
+        "mj_intervient": False,
+        "mj_interval": 3,
+        "mj_max_interventions": 0,
+    }
+    sim = make_sim(
+        tmp_path / "push_compact",
+        noop_responder,
+        max_turns=2,
+        protocol="event_driven_rag",
+        event_driven=event_cfg,
+        rag={"adaptive_push": False, "push_repeat": "compact"},
+    )
+    assert sim.run_turn()["ok"] is True
+    assert sim.run_turn()["ok"] is True
+    rows = sim.db.query(
+        "SELECT role, delivery, tokens_estimated, retrieved_tokens FROM rag_retrievals "
+        "WHERE role = 'KARIM' ORDER BY id ASC"
+    )
+    assert len(rows) >= 2
+    assert rows[0]["delivery"] == "full"
+    assert any(row["delivery"] == "compact" for row in rows[1:])
+    compact_rows = [row for row in rows if row["delivery"] == "compact"]
+    assert compact_rows[0]["tokens_estimated"] < compact_rows[0]["retrieved_tokens"]
 
 
 def test_event_driven_without_oracle_intervention(tmp_path: Path) -> None:

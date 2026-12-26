@@ -283,6 +283,7 @@ class ContextBuilder:
         self.retriever = retriever
         self.rag_cfg = dict(rag_cfg or {})
         self.last_retrieval: Any = None
+        self._push_cache: dict[str, tuple[Any, ...]] = {}
 
     @property
     def turn(self) -> int:
@@ -417,9 +418,33 @@ class ContextBuilder:
                 max_chunks=self.rag_cfg.get("max_chunks"),
                 max_tokens=self.rag_cfg.get("max_tokens"),
                 max_hops=self.rag_cfg.get("max_hops"),
+                adaptive=bool(self.rag_cfg.get("adaptive_push", True)),
             )
+            signature = tuple((chunk.doc_id, chunk.chunk_id, chunk.text) for chunk in result.chunks)
+            repeat = bool(result.chunks) and self._push_cache.get(role) == signature
+            self._push_cache[role] = signature
+            repeat_mode = str(self.rag_cfg.get("push_repeat", "compact") or "compact").lower()
+            if repeat and repeat_mode in ("compact", "omit") and result.chunks:
+                result.delivery = repeat_mode
+                if repeat_mode == "omit":
+                    block = (
+                        "=== EXTRAITS DOCUMENTAIRES (inchangés — non réinjectés) ===\n"
+                        "(aucun nouvel extrait documentaire pertinent depuis l'activation précédente)"
+                    )
+                else:
+                    lines = ["=== EXTRAITS DOCUMENTAIRES (rappel condensé — extraits inchangés) ==="]
+                    for chunk in result.chunks:
+                        lines.append(
+                            f"[{chunk.doc_id} {chunk.chunk_id}] {chunk.title} "
+                            "(contenu identique à l'activation précédente, non répété)"
+                        )
+                    block = "\n".join(lines)
+                result.tokens_estimate = max(1, int(len(block) / 3.6))
+            else:
+                result.delivery = "full"
+                block = self.retriever.format_context(result)
             self.last_retrieval = result
-            base = base + "\n\n" + self.retriever.format_context(result)
+            base = base + "\n\n" + block
         elif self.protocol in D.RAG_PULL_PROTOCOLS and role in D.AGENT_ROLES:
             max_requests = int(self.rag_cfg.get("max_pull_requests", 2) or 2)
             base = base + (

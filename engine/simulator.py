@@ -269,11 +269,22 @@ class Simulator:
         }
 
         raw_rag = sim_cfg.get("rag") if isinstance(sim_cfg.get("rag"), dict) else {}
+        push_repeat = str(raw_rag.get("push_repeat", "compact") or "compact").strip().lower()
+        if push_repeat not in ("full", "compact", "omit"):
+            push_repeat = "compact"
+        adaptive_raw = raw_rag.get("adaptive_push", True)
+        adaptive_push = (
+            adaptive_raw
+            if isinstance(adaptive_raw, bool)
+            else str(adaptive_raw).strip().lower() not in ("0", "false", "non", "no", "off")
+        )
         self.rag_cfg = {
             "max_chunks": max(1, min(8, int(raw_rag.get("max_chunks", 3)))),
             "max_tokens": max(80, min(2000, int(raw_rag.get("max_tokens", 500)))),
             "max_hops": max(1, min(3, int(raw_rag.get("max_hops", 2)))),
             "max_pull_requests": max(1, min(4, int(raw_rag.get("max_pull_requests", 2)))),
+            "adaptive_push": bool(adaptive_push),
+            "push_repeat": push_repeat,
         }
         self.retriever = None
         if self.protocol in D.RAG_PROTOCOLS:
@@ -1214,7 +1225,8 @@ class Simulator:
             try:
                 self.db.execute(
                     "INSERT INTO rag_retrievals (turn, phase, role, mode, seeds_json, nodes_json, "
-                    "doc_ids_json, tokens_estimated, hit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "doc_ids_json, tokens_estimated, retrieved_tokens, delivery, hit) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         turn,
                         phase,
@@ -1224,6 +1236,8 @@ class Simulator:
                         json.dumps(retrieval.nodes_visited, ensure_ascii=False),
                         json.dumps([chunk.doc_id for chunk in retrieval.chunks], ensure_ascii=False),
                         int(retrieval.tokens_estimate),
+                        int(getattr(retrieval, "retrieved_tokens", retrieval.tokens_estimate) or 0),
+                        str(getattr(retrieval, "delivery", "full") or "full"),
                         1 if retrieval.chunks else 0,
                     ),
                 )
@@ -1298,7 +1312,8 @@ class Simulator:
             try:
                 self.db.execute(
                     "INSERT INTO rag_retrievals (turn, phase, role, mode, query, seeds_json, nodes_json, "
-                    "doc_ids_json, tokens_estimated, hit) VALUES (?, ?, ?, 'pull', ?, ?, ?, ?, ?, ?)",
+                    "doc_ids_json, tokens_estimated, retrieved_tokens, delivery, hit) "
+                    "VALUES (?, ?, ?, 'pull', ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         turn,
                         phase,
@@ -1308,6 +1323,8 @@ class Simulator:
                         json.dumps(retrieval.nodes_visited, ensure_ascii=False),
                         json.dumps([chunk.doc_id for chunk in retrieval.chunks], ensure_ascii=False),
                         int(retrieval.tokens_estimate),
+                        int(getattr(retrieval, "retrieved_tokens", retrieval.tokens_estimate) or 0),
+                        str(getattr(retrieval, "delivery", "full") or "full"),
                         1 if retrieval.chunks else 0,
                     ),
                 )
