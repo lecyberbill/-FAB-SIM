@@ -180,6 +180,11 @@ PROTOCOL_MODES: dict[str, dict[str, str]] = {
         "tagline": "DES + extraits documentaires sourcés (push)",
         "description": "Même boucle événementielle (DES, Oracle régisseur), avec injection déterministe d'extraits documentaires sourcés issus du graphe métier FAB avant chaque activation employé. Aucun appel LLM supplémentaire ; les faits restent filtrés par rôle.",
     },
+    "stress_test": {
+        "label": "STRESS TEST",
+        "tagline": "DES + RAG push · cash 8 k€ · aléas 65 %",
+        "description": "Mode sous haute pression basé sur Événementiel + Graph RAG (push adaptatif, déduplication compact) : trésorerie initiale réduite à 8 000 €, aléas relevés à 65 %, échéances courtes et pénalités doublées. N'affecte aucun des 6 modes historiques.",
+    },
     "event_driven_rag_pull": {
         "label": "Événementiel + Graph RAG (pull)",
         "tagline": "DES + recherche documentaire à la demande",
@@ -200,10 +205,14 @@ VETO_ACTIONS: tuple[str, ...] = (
     "ORDONNER_REPARATION",
 )
 
-EVENT_PROTOCOLS: tuple[str, ...] = ("event_driven", "event_driven_rag", "event_driven_rag_pull")
-RAG_PROTOCOLS: tuple[str, ...] = ("event_driven_rag", "event_driven_rag_pull")
-RAG_PUSH_PROTOCOLS: tuple[str, ...] = ("event_driven_rag",)
+EVENT_PROTOCOLS: tuple[str, ...] = ("event_driven", "event_driven_rag", "event_driven_rag_pull", "stress_test")
+RAG_PROTOCOLS: tuple[str, ...] = ("event_driven_rag", "event_driven_rag_pull", "stress_test")
+RAG_PUSH_PROTOCOLS: tuple[str, ...] = ("event_driven_rag", "stress_test")
 RAG_PULL_PROTOCOLS: tuple[str, ...] = ("event_driven_rag_pull",)
+
+STRESS_INITIAL_CASH = 8_000.0
+STRESS_EVENT_PROBABILITY = 0.65
+STRESS_PENALTY_MULTIPLIER = 2.0
 
 PROTOCOL_ALIASES: dict[str, str] = {
     "linear": "linear",
@@ -230,6 +239,9 @@ PROTOCOL_ALIASES: dict[str, str] = {
     "veto": "veto",
     "two_phase": "veto",
     "2pc": "veto",
+    "stress_test": "stress_test",
+    "stress": "stress_test",
+    "stress-test": "stress_test",
 }
 
 HYBRID_WINDOWS: tuple[int, ...] = (4, 5, 6)

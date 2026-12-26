@@ -719,6 +719,10 @@
       modeSelect.disabled = busy;
     }
     if (modeControl) modeControl.className = `mode-control ${benchmarkActive ? 'benchmark' : (marathonActive ? 'marathon' : protocol)}`;
+    const isStress = protocol === 'stress_test';
+    document.body.classList.toggle('stress-mode', isStress);
+    const stressBanner = $('#stressBanner');
+    if (stressBanner) stressBanner.hidden = !isStress;
 
     $('#ssePill').className = `status-pill ${state.sseConnected ? 'ok' : 'warn'}`;
     $('#sseLabel').textContent = state.sseConnected ? 'Temps réel' : 'Reconnexion…';
@@ -2955,6 +2959,7 @@
     transpiration: ['event_driven', 'event_driven_rag', 'event_driven_rag_pull', 'linear', 'veto'],
     rag_ablation: ['event_driven', 'event_driven_rag', 'event_driven_rag_pull'],
     veto_compare: ['linear', 'veto'],
+    stress_test: ['stress_test'],
   };
 
   function benchmarkSelectedProtocols() {
@@ -2994,6 +2999,7 @@
             <option value="transpiration">Transpiration mode (5 modes : Ablation RAG puis Comparaison Veto)</option>
             <option value="rag_ablation">Ablation RAG (3 modes : Événementiel, Push, Pull)</option>
             <option value="veto_compare">Comparaison Veto (2 modes : Linéaire, Veto 2PC)</option>
+            <option value="stress_test">🚨 Stress test (1 mode : cash 8 k€, aléas 65 %)</option>
           </select>
         </div>
         <div class="form-field"><label for="benchmarkTurns">Tours par run</label><input id="benchmarkTurns" type="number" min="1" max="50" step="1" value="${esc(defaultTurns)}"><span class="form-hint">30 tours recommandés pour la nuit ; 10–15 pour un run rapide.</span></div>
@@ -3902,8 +3908,12 @@
       ctx.stroke();
       ctx.restore();
     }
+    const isStress = (snap?.config?.protocol === 'stress_test');
+    const phase = char.phase || 0;
+    const jitterX = isStress ? Math.sin(t * 42 + phase * 3.1) * 1.65 : 0;
+    const jitterY = isStress ? Math.cos(t * 37 + phase * 2.3) * 0.9 : 0;
     ctx.save();
-    ctx.translate(p.x, p.y - bob);
+    ctx.translate(p.x + jitterX, p.y - bob + jitterY);
     const walk = char.moving ? Math.sin(char.walk) : 0;
     const isWorker = role === 'KARIM' || role === 'LUCAS' || role === 'SOPHIE';
     const work = active && isWorker ? Math.sin(t * 12) : 0;
@@ -4303,7 +4313,58 @@
     drawables.sort((a, b) => a.depth - b.depth);
     drawables.forEach((item) => item.fn());
     fDrawParticles(ctx);
+    if (snap?.config?.protocol === 'stress_test') {
+      ROLE_ORDER.forEach((role, idx) => {
+        const ch = factoryApp.chars[role];
+        if (!ch || role === 'MJ') return;
+        const sp = fProject(ch.x, ch.y, 0);
+        const phase = ch.phase || idx * 1.3;
+        for (let d = 0; d < 2; d += 1) {
+          const cycle = (t * 2.2 + phase + d * 0.5) % 1;
+          const dx = d === 0 ? -11 - cycle * 4 : 11 + cycle * 4;
+          const dy = -48 + cycle * 16;
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, 1 - cycle * 0.9);
+          ctx.fillStyle = '#5ac8fa';
+          ctx.beginPath();
+          ctx.moveTo(sp.x + dx, sp.y + dy - 4);
+          ctx.quadraticCurveTo(sp.x + dx + 3.2, sp.y + dy + 1, sp.x + dx, sp.y + dy + 3.2);
+          ctx.quadraticCurveTo(sp.x + dx - 3.2, sp.y + dy + 1, sp.x + dx, sp.y + dy - 4);
+          ctx.fill();
+          ctx.restore();
+        }
+      });
+    }
     ctx.restore();
+    if (snap?.config?.protocol === 'stress_test') {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 8.5);
+      ctx.save();
+      const grad = ctx.createRadialGradient(w * 0.5, 42, 4, w * 0.5, 42, 130 + pulse * 40);
+      grad.addColorStop(0, `rgba(255, 59, 48, ${0.32 + pulse * 0.28})`);
+      grad.addColorStop(1, 'rgba(255, 59, 48, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(w * 0.5 - 180, 0, 360, 190);
+      const bx = w * 0.5 - 64;
+      const by = 18;
+      ctx.fillStyle = `rgba(48, 8, 8, ${0.85})`;
+      ctx.strokeStyle = `rgba(255, 75, 65, ${0.55 + pulse * 0.45})`;
+      ctx.lineWidth = 1.6;
+      fRoundRectPath(ctx, bx, by, 128, 28, 14);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(bx + 17, by + 14, 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = pulse > 0.5 ? '#ff3b30' : '#ff9500';
+      ctx.shadowColor = ctx.fillStyle;
+      ctx.shadowBlur = 12 + pulse * 8;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ffe5e3';
+      ctx.font = '800 11px system-ui, sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('STRESS TEST', bx + 32, by + 14.5);
+      ctx.restore();
+    }
     fDrawOrderBoard(ctx, t, snap, w, h);
   }
 

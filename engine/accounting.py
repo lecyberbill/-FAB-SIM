@@ -23,7 +23,8 @@ class Accounting:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def seed(self) -> None:
+    def seed(self, initial_cash: float | None = None) -> None:
+        amount = D.INITIAL_CASH if initial_cash is None else float(initial_cash)
         with self.db.transaction():
             self.db.execute(
                 "INSERT INTO simulation_state (id, current_turn, consecutive_overdraft_turns, status, purchase_block_until_turn) "
@@ -32,7 +33,7 @@ class Accounting:
             self.record(
                 turn=0,
                 category="CAPITAL_INITIAL",
-                amount=D.INITIAL_CASH,
+                amount=amount,
                 description="Apport en capital initial",
                 reference_id="CAPITAL",
             )

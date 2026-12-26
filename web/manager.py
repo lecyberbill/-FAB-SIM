@@ -2113,9 +2113,11 @@ class SimulationManager:
                     if protocol not in D.PROTOCOL_MODES:
                         raise ValueError(
                             "Protocole inconnu. Valeurs possibles : linear, hybrid, veto, event_driven, "
-                            "event_driven_rag, event_driven_rag_pull."
+                            "event_driven_rag, event_driven_rag_pull, stress_test."
                         )
                     new_config["simulation"]["protocol"] = protocol
+                    if protocol == "stress_test" and "max_turns" not in sim_ov:
+                        new_config["simulation"]["max_turns"] = 15
                 if "mj_intervient" in sim_ov:
                     event_cfg = new_config["simulation"].setdefault("event_driven", {})
                     event_cfg["mj_intervient"] = _as_bool(sim_ov["mj_intervient"], True)

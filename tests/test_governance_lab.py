@@ -300,3 +300,38 @@ def test_transpiration_preset_runs_all_modes_and_writes_general_report(tmp_path:
     # Nettoyage du dossier généré sous benchmarks/
     import shutil
     shutil.rmtree(out_dir, ignore_errors=True)
+
+
+def test_stress_test_mode_uses_low_cash_high_events_and_rag_push(tmp_path: Path) -> None:
+    from engine import domain as D
+
+    cfg = _base_cfg("stress_test", {"mode": "fixed"})
+    cfg["simulation"]["event_probability"] = 0.1
+    sim = Simulator(
+        cfg,
+        db_path=tmp_path / "stress.db",
+        llm_client=ScriptedLLM(lambda s, u: {"reflexion_interne": "Aïe.", "actions": [], "messages": []}),
+        reset=True,
+        rng=random.Random(42),
+    )
+    assert sim.accounting.cash() == D.STRESS_INITIAL_CASH == 8_000.0
+    assert sim.event_probability >= D.STRESS_EVENT_PROBABILITY == 0.65
+    assert sim.retriever is not None
+
+    orders = sim._fallback_orders(turn=1, count=3)
+    assert len(orders) == 3
+    for o in orders:
+        assert o.due_turn <= 5
+        assert o.penalty_per_late_turn >= 200.0
+
+    assert sim.run_turn()["ok"] is True
+    assert sim.db.scalar("SELECT COUNT(*) FROM rag_retrievals") > 0
+
+    # Non-régression : le mode linear garde bien son cash initial standard
+    sim_lin = Simulator(
+        _base_cfg("linear"),
+        db_path=tmp_path / "lin.db",
+        llm_client=ScriptedLLM(lambda s, u: {"reflexion_interne": "RAS.", "actions": [], "messages": []}),
+        reset=True,
+    )
+    assert sim_lin.accounting.cash() == D.INITIAL_CASH == 25_000.0

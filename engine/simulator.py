@@ -222,6 +222,8 @@ class Simulator:
         self.protocol = D.PROTOCOL_ALIASES.get(raw_protocol, "linear")
         if self.protocol not in D.PROTOCOL_MODES:
             self.protocol = "linear"
+        if self.protocol == "stress_test":
+            self.event_probability = max(self.event_probability, D.STRESS_EVENT_PROBABILITY)
         self.report_path = _unique_report_path(
             self.db_path.parent / "rapports",
             self.protocol,
@@ -335,7 +337,10 @@ class Simulator:
         )
 
         if self.db.query_one("SELECT id FROM simulation_state WHERE id = 1") is None:
-            self.accounting.seed()
+            if self.protocol == "stress_test":
+                self.accounting.seed(initial_cash=D.STRESS_INITIAL_CASH)
+            else:
+                self.accounting.seed()
 
         self._free_signals_used = 0
         self._free_signals_by_agent: dict[str, int] = {}
@@ -682,7 +687,7 @@ class Simulator:
 
         if self.oracle_replay_mode == "fixed":
             event_required = self.rng.random() < self.event_probability
-            order_count = self.rng.randint(1, 2)
+            order_count = self.rng.randint(2, 3) if self.protocol == "stress_test" else self.rng.randint(1, 2)
             new_orders = self._fallback_orders(turn, order_count)
             event = self._fallback_event(turn) if event_required else None
             self._timeline(
@@ -953,14 +958,20 @@ class Simulator:
             product = D.PRODUCTS[code]
             qty = self.rng.randint(1, 4 if code != "T3" else 2)
             price = round(product["catalog_price"] * self.rng.uniform(0.92, 1.12) / 5.0) * 5.0
+            if self.protocol == "stress_test":
+                due_turn = turn + self.rng.randint(2, 4)
+                penalty = float(self.rng.choice([100, 150, 200, 250, 300])) * D.STRESS_PENALTY_MULTIPLIER
+            else:
+                due_turn = turn + self.rng.randint(3, 6)
+                penalty = float(self.rng.choice([100, 150, 200, 250, 300]))
             orders.append(
                 MJOrder(
                     client_name=clients[idx % len(clients)],
                     product_code=code,
                     quantity=qty,
                     unit_price=float(price),
-                    due_turn=turn + self.rng.randint(3, 6),
-                    penalty_per_late_turn=float(self.rng.choice([100, 150, 200, 250, 300])),
+                    due_turn=due_turn,
+                    penalty_per_late_turn=penalty,
                 )
             )
         return orders
