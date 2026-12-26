@@ -57,9 +57,11 @@ CNC-3 50 % (toutes OK).
 
 - **18 des 20 rejets viennent du DIRECTEUR** : 13 × `ORDONNER_HEURES_SUP` pour KARIM et
   5 × pour SOPHIE, toujours avec le motif « déjà ordonnées ce tour ».
-- Ce n'est pas une hallucination de règle : le Directeur **ne voit pas dans son contexte l'état
-  intra-tour des heures sup déjà émises** dans la boucle DES. C'est un problème de circulation /
-  fraîcheur de l'information, pas de connaissance du rôle.
+- Ce **n'est pas un manque d'information** : le contexte du Directeur contient déjà la ligne
+  `Heures sup déjà validées ce tour : ...` (voir `agents/prompts.py`, `_fmt_director_terrain`).
+  Au tour 24, sa propre réflexion dit même « Sophie déjà en sup ce tour » puis il émet quand
+  même l'ordre en double. C'est donc un problème d'**application de l'information / cohérence
+  entre le contexte lu et l'action émise**, pas de disponibilité ni de fraîcheur de la donnée.
 - Les deux autres rejets : KARIM relance une commande déjà entièrement produite (#11), LUCAS
   tente une production sans cuivre.
 - COMPTABLE, VENDEUR et SOPHIE : **0 % de THO**.
@@ -97,8 +99,10 @@ graine, impossible d'attribuer l'amélioration au RAG seul.
 ## Limites et suites proposées
 
 - **n = 1** (une graine, un modèle, un run) : résultats descriptifs, pas confirmatoires.
-- **Fact manquant au Directeur** : exposer « heures sup déjà ordonnées ce tour : KARIM, SOPHIE »
-  supprimerait 18/20 rejets sans donner de recette de décision.
+- **Répétition malgré le fait au contexte** : le fait « heures sup déjà validées ce tour » est
+  déjà fourni au Directeur ; les rejets restants montrent qu'il ne l'applique pas toujours.
+  À instrumenter (saillance de la ligne, actions multiples dans une même réponse, contradiction
+  contexte/action) plutôt que d'ajouter un fait déjà présent.
 - **Coût du pull à mesurer proprement** : ajouter les tokens du rappel `rag_query` au bilan RAG
   du rapport d'autopsie.
 - **Taux de consultation par rôle** à suivre comme métrique de vérification (et non seulement
