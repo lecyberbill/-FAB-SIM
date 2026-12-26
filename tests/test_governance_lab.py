@@ -252,3 +252,51 @@ def test_manager_save_settings_persists_rag_and_oracle_replay(tmp_path: Path) ->
     assert reloaded["rag"]["adaptive_push"] is False
     assert reloaded["rag"]["push_repeat"] == "omit"
     assert reloaded["oracle_replay"]["mode"] == "fixed"
+
+
+def test_transpiration_preset_runs_all_modes_and_writes_general_report(tmp_path: Path) -> None:
+    import yaml
+    from transpiration import TRANSPIRATION_PROTOCOLS, run_transpiration
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "simulation": {"protocol": "linear", "max_turns": 2, "event_probability": 0.0, "auto_delay_seconds": 0.0},
+                "llm": {"provider": "ollama", "model": "scripted", "base_url": "http://mock", "temperature": 0.0},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    def handler(system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        return {"reflexion_interne": "RAS.", "actions": [], "messages": []}
+
+    report_path = run_transpiration(
+        config_path=cfg_path,
+        turns=2,
+        seeds=[42],
+        protocols=TRANSPIRATION_PROTOCOLS,
+        oracle_mode="fixed",
+        oracle_path="",
+        adaptive_push=True,
+        push_repeat="compact",
+        balanced=True,
+        dry_run=False,
+        llm_client=ScriptedLLM(handler),
+    )
+    assert report_path is not None and report_path.exists()
+    text = report_path.read_text(encoding="utf-8")
+    assert "Rapport général — Transpiration Mode" in text
+    assert "Veto comptable (2PC)" in text
+    assert "Événementiel + Graph RAG (push)" in text
+    assert "Événementiel + Graph RAG (pull)" in text
+    out_dir = report_path.parent
+    assert (out_dir / "benchmark_analysis.md").exists()
+    assert (out_dir / "runs.csv").exists()
+    assert (out_dir / "aggregate_by_protocol.csv").exists()
+    assert (out_dir / "manifest.json").exists()
+    # Nettoyage du dossier généré sous benchmarks/
+    import shutil
+    shutil.rmtree(out_dir, ignore_errors=True)
