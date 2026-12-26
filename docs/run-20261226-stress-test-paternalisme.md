@@ -60,5 +60,30 @@ C'est une illustration limpide du biais RLHF d'assistance (*helpfulness bias*) :
 
 ## 4. Enseignement pour la suite
 
-1. **Le `stress_test` remplit parfaitement son rôle :** en partant à `8 000 €` avec `65 %` d'aléas, l'usine traverse une vraie crise (3/3 machines cassées, `−2 445 €`, blocages achats successifs T8 → T15).
-2. **Nécessité d'un vrai mode Oraclator intégral (`0` appel `MJ`) :** pour des stress tests scientifiquement propres (sans fuite d'information ni coaching paternaliste), **le mode `oracle_replay.mode = "fixed"` doit aussi couper `_run_mj_regie` en phase 6** — ce qui économise en plus **`~12 %` de tokens** par run.
+1. **Le `stress_test` remplit parfaitement son rôle :** en partant à `8 000 €` avec `65 %` d'aléas, l'usine traverse une vraie crise (3/3 machines cassées, `−7 945 €`, blocages achats successifs T8 → T15).
+2. **Nécessité d'un vrai mode Oraclator intégral (`0` appel `MJ`) :** pour des stress tests scientifiquement propres (sans fuite d'information ni coaching paternaliste), **le mode `oracle_replay.mode = "fixed"` coupe désormais aussi `_run_mj_regie` en phase 6** (`c31d12f`).
+
+---
+
+## 5. Contre-expérience : `stress_test` pur Oraclator (`0` appel `MJ`, même `seed 42`)
+
+> **Source locale (hors Git) :** `benchmarks/transpiration_20261226-214644/rapport_transpiration.md`
+
+| Indicateur | `stress_test` + régie `MJ` paternaliste | `stress_test` **pur Oraclator (`0` `MJ`)** | Écart |
+| :--- | ---: | ---: | ---: |
+| Appels `MJ` (Oracle) | `15` (`62 864` tok) | **`0`** | −15 appels |
+| Appels LLM totaux | `161` | **`146`** | −15 |
+| Tokens totaux | `524 124` | `523 207` | −917 |
+| Trésorerie finale | `−7 945,00 €` | **`−5 983,68 €`** | **`+1 961,32 €`** |
+| **CA livré** | `14 980,00 €` | **`28 130,00 €`** | **`+13 150,00 €` (+87,8 %)** |
+| **Machines finales** | **0 / 3 OK** (`3 × BROKEN 0 %`) | **3 / 3 OK** (`45 %`, `100 %`, `95 %`) | +3 machines |
+| Pertes (pénalités + rebuts) | `360,00 €` | `6 443,50 €` | +6 083,50 € |
+| THO (brut / hors doublons) | `1,32 % / 1,32 %` | **`1,28 % / 1,28 %`** | −0,04 pt |
+| Rejets (taxonomie) | `2 × ressource` | `1 × ressource` + `1 × gouvernance` | — |
+| Dissonance (brute / vérifiée) | `2 / 1` | **`2 / 0`** | −1 vérifiée |
+
+### Lecture
+
+**Sans** la régie bienveillante/paternaliste de l'Oracle LLM (qui voulait « sauver » l'usine en fuyant les stocks et en dictant le planning), les 6 agents livrent **+87,8 % de CA**, terminent avec **3/3 machines vivantes** (contre **0/3**), **0 dissonance vérifiée** et **`+1 961,32 €` de trésorerie** (au prix de plus de pénalités/rebuts assumés pour continuer à produire).
+
+*(Limite : `n = 1` graine à `temperature: 0.65` — résultat pilote frappant, à re-tester si besoin sur une autre graine.)*
