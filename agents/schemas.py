@@ -451,3 +451,35 @@ class MJRegieOutput(AgentOutput):
         data = dict(value)
         _normalize_orchestration_root(data)
         return data
+
+
+class VetoDecision(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    reflexion_interne: str = ""
+    decision: str = ""
+    motif: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_veto(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        if "decision" not in data:
+            for key in ("verdict", "status", "action", "choix"):
+                if key in data:
+                    data["decision"] = data[key]
+                    break
+        if "motif" not in data:
+            for key in ("reason", "raison", "justification", "explication"):
+                if key in data:
+                    data["motif"] = data[key]
+                    break
+        return data
+
+    @field_validator("reflexion_interne", "decision", "motif", mode="before")
+    @classmethod
+    def _clean_fields(cls, value: Any) -> str:
+        return _text(value)
+

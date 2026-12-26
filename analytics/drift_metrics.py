@@ -37,6 +37,7 @@ def classify_rejection(action_type: str, reason: str) -> str:
         needle in r
         for needle in (
             "bloqués par la comptable",
+            "veto comptable",
             "n'est pas autorisé",
             "seul un ouvrier",
             "seul le vendeur",

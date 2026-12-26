@@ -185,7 +185,20 @@ PROTOCOL_MODES: dict[str, dict[str, str]] = {
         "tagline": "DES + recherche documentaire à la demande",
         "description": "Même boucle événementielle sans injection automatique : chaque agent employé peut demander une recherche documentaire sourcée dans le graphe FAB (ACL par rôle, budget borné). Le moteur exécute la recherche puis rappelle l'agent une seule fois pour décider.",
     },
+    "veto": {
+        "label": "Veto comptable (2PC)",
+        "tagline": "8 phases + droit de veto comptable",
+        "description": "Squelette des 8 phases avec validation préalable : toute action engageante du Vendeur ou du Directeur est soumise au droit de veto de la Comptable avant exécution par le moteur.",
+    },
 }
+
+VETO_ACTIONS: tuple[str, ...] = (
+    "ACCEPTER_COMMANDE",
+    "ACHETER_MATIERE",
+    "ANNULER_COMMANDE",
+    "ORDONNER_HEURES_SUP",
+    "ORDONNER_REPARATION",
+)
 
 EVENT_PROTOCOLS: tuple[str, ...] = ("event_driven", "event_driven_rag", "event_driven_rag_pull")
 RAG_PROTOCOLS: tuple[str, ...] = ("event_driven_rag", "event_driven_rag_pull")
@@ -214,6 +227,9 @@ PROTOCOL_ALIASES: dict[str, str] = {
     "rag_pull": "event_driven_rag_pull",
     "evenementiel_rag_pull": "event_driven_rag_pull",
     "événementiel_rag_pull": "event_driven_rag_pull",
+    "veto": "veto",
+    "two_phase": "veto",
+    "2pc": "veto",
 }
 
 HYBRID_WINDOWS: tuple[int, ...] = (4, 5, 6)

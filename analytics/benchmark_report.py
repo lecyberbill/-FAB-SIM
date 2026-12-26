@@ -37,6 +37,7 @@ PAIR_CANDIDATES: tuple[tuple[str, str], ...] = (
     ("linear", "hybrid"),
     ("hybrid", "event_driven"),
     ("linear", "event_driven"),
+    ("linear", "veto"),
     ("event_driven", "event_driven_rag"),
     ("event_driven", "event_driven_rag_pull"),
     ("event_driven_rag", "event_driven_rag_pull"),

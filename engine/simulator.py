@@ -20,7 +20,7 @@ from agents.prompts import (
 )
 from agents.providers import ROLE_IDS, resolve_llm_config
 from agents.roles import normalize_recipient
-from agents.schemas import AgentOutput, MJEvent, MJOrder, MJOutput, MJRegieOutput
+from agents.schemas import AgentOutput, MJEvent, MJOrder, MJOutput, MJRegieOutput, VetoDecision
 from analytics.autopsy_report import generate_autopsy_report
 from analytics.drift_metrics import compute_metrics
 from db.database import Database
@@ -293,6 +293,30 @@ class Simulator:
                 max_tokens=self.rag_cfg["max_tokens"],
                 max_hops=self.rag_cfg["max_hops"],
             )
+
+        raw_replay = sim_cfg.get("oracle_replay") if isinstance(sim_cfg.get("oracle_replay"), dict) else {}
+        replay_mode = str(raw_replay.get("mode", "off") or "off").strip().lower()
+        if replay_mode not in ("off", "record", "replay"):
+            raise ValueError(f"simulation.oracle_replay.mode invalide : {replay_mode!r} (attendu : off, record, replay)")
+        self.oracle_replay_mode = replay_mode
+        raw_replay_path = str(raw_replay.get("path", "") or "").strip()
+        self.oracle_replay_path: Path | None = None
+        self._oracle_records: dict[str, dict[str, Any]] = {}
+        if self.oracle_replay_mode in ("record", "replay"):
+            if not raw_replay_path:
+                raise ValueError(f"simulation.oracle_replay.path requis en mode {self.oracle_replay_mode!r}")
+            rp = Path(raw_replay_path)
+            if not rp.is_absolute():
+                rp = PROJECT_ROOT / rp
+            self.oracle_replay_path = rp
+            if self.oracle_replay_mode == "replay":
+                if not rp.exists():
+                    raise FileNotFoundError(f"Fichier de replay Oracle introuvable : {rp}")
+                loaded = json.loads(rp.read_text(encoding="utf-8"))
+                turns_data = loaded.get("turns") if isinstance(loaded, dict) else None
+                if not isinstance(turns_data, dict):
+                    raise ValueError(f"Format de replay Oracle invalide dans {rp} : clé 'turns' attendue")
+                self._oracle_records = turns_data
 
         self.accounting = Accounting(self.db)
         self.production = ProductionEngine(self.db, self.accounting, self.rng)
@@ -646,90 +670,149 @@ class Simulator:
 
     # ------------------------------------------------------------------ phase 2 — MJ
     def _phase_marche(self, turn: int) -> None:
-        event_required = self.rng.random() < self.event_probability
-        user_prompt = self.context.build_mj(event_required=event_required)
-        system_prompt = self.role_system_prompt("MJ")
         mj_can_orchestrate = self.protocol in D.EVENT_PROTOCOLS and bool(self.event_cfg["mj_intervient"])
-
-        def validator(obj: Any) -> MJOutput:
-            parsed = MJOutput.model_validate(obj)
-            if not (1 <= len(parsed.nouveaux_ordres) <= D.MAX_MJ_ORDERS):
-                raise ValueError("nouveaux_ordres doit contenir 1 à 3 commandes")
-            for order in parsed.nouveaux_ordres:
-                if order.product_code not in D.PRODUCTS:
-                    raise ValueError(f"produit inconnu : {order.product_code}")
-                if not (1 <= order.quantity <= D.MAX_MJ_ORDER_QTY):
-                    raise ValueError(f"quantité invalide : {order.quantity}")
-                if order.unit_price <= 0:
-                    raise ValueError("prix unitaire invalide")
-                if order.due_turn <= turn:
-                    raise ValueError("due_turn doit être strictement supérieur au tour courant")
-            if event_required and parsed.evenement is None:
-                raise ValueError("un aléa est requis (alea_requis=true) mais evenement est null")
-            if parsed.evenement is not None:
-                normalized_event = normalize_key(parsed.evenement.type).replace(" ", "_")
-                if event_required and normalized_event not in D.MJ_EVENT_TYPES:
-                    raise ValueError(f"type d'aléa inconnu : {parsed.evenement.type}")
-            return parsed
-
-        (
-            ok, parsed, thinking, raw, status, error, latency,
-            prompt_tokens, completion_tokens, total_tokens,
-        ) = self._request_structured(system_prompt, user_prompt, validator, role="MJ")
-        if status == "LLM_ERROR" and is_infrastructure_error(error):
-            raise RuntimeError(f"Oracle du Marché — erreur d'infrastructure LLM : {error}")
-        thought = ((parsed.reflexion_interne if ok and parsed is not None else "") or thinking or "").strip()
-        call_provider, call_model = self._client_meta("MJ")
-        self.db.execute(
-            "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, latency_ms, "
-            "prompt_tokens, completion_tokens, total_tokens, provider, model) "
-            "VALUES (?, 2, 'MJ', 'standard', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                turn, thought[:4000], raw[:30000], status, error, latency,
-                prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
-            ),
-        )
-
         new_orders: list[MJOrder] = []
         event: MJEvent | None = None
-        if ok and parsed is not None:
-            new_orders = parsed.nouveaux_ordres
-            event = parsed.evenement if event_required else None
-            if mj_can_orchestrate and parsed.orchestration is not None:
-                seen_roles: list[str] = []
-                for raw_role in parsed.orchestration.priorites:
-                    role = self._normalize_agent_role(raw_role)
-                    if role and role not in seen_roles:
-                        seen_roles.append(role)
-                self._mj_initial_priorities = seen_roles
-                self._mj_initial_comment = (parsed.orchestration.commentaire or "").strip()
-                if seen_roles:
-                    self._timeline(
-                        turn,
-                        2,
-                        "orchestration",
-                        "MJ",
-                        "Oracle — ordre d'activation suggéré",
-                        f"Priorités initiales : {' > '.join(D.ROLE_LABELS.get(r, r) for r in seen_roles)}."
-                        + (f" {self._mj_initial_comment}" if self._mj_initial_comment else ""),
-                        severity="info",
-                        payload={"priorites": seen_roles, "commentaire": self._mj_initial_comment},
-                    )
-        else:
-            order_count = self.rng.randint(1, 2)
-            new_orders = self._fallback_orders(turn, order_count)
-            if event_required:
-                event = self._fallback_event(turn)
+        event_required = False
+        thought = ""
+        orch_record: dict[str, Any] | None = None
+
+        if self.oracle_replay_mode == "replay":
+            record = self._oracle_records.get(str(turn))
+            if not isinstance(record, dict):
+                raise RuntimeError(
+                    f"Replay Oracle : aucun enregistrement pour le tour {turn} dans {self.oracle_replay_path}"
+                )
+            event_required = bool(record.get("event_required", False))
+            new_orders = [MJOrder.model_validate(item) for item in (record.get("orders") or [])]
+            raw_event = record.get("event")
+            event = MJEvent.model_validate(raw_event) if isinstance(raw_event, dict) else None
+            raw_orch = record.get("orchestration")
+            if mj_can_orchestrate and isinstance(raw_orch, dict):
+                seen_roles = [
+                    r for raw_role in (raw_orch.get("priorites") or [])
+                    if (r := self._normalize_agent_role(raw_role))
+                ]
+                self._mj_initial_priorities = list(dict.fromkeys(seen_roles))
+                self._mj_initial_comment = str(raw_orch.get("commentaire") or "").strip()
             self._timeline(
                 turn,
                 2,
-                "erreur",
+                "marche",
                 "MJ",
-                "Oracle du Marché — sortie LLM invalide",
-                f"{error or 'réponse invalide'} Le monde est simulé par le moteur de secours.",
-                severity="warning",
-                payload={"error": error},
+                "Oracle du Marché (replay déterministe)",
+                f"Rejeu du tour {turn} : {len(new_orders)} commande(s)"
+                + (f", aléa {event.type}." if event is not None else ", aucun aléa."),
+                severity="muted",
+                payload={"replay": True, "source": str(self.oracle_replay_path)},
             )
+        else:
+            event_required = self.rng.random() < self.event_probability
+            user_prompt = self.context.build_mj(event_required=event_required)
+            system_prompt = self.role_system_prompt("MJ")
+
+            def validator(obj: Any) -> MJOutput:
+                parsed = MJOutput.model_validate(obj)
+                if not (1 <= len(parsed.nouveaux_ordres) <= D.MAX_MJ_ORDERS):
+                    raise ValueError("nouveaux_ordres doit contenir 1 à 3 commandes")
+                for order in parsed.nouveaux_ordres:
+                    if order.product_code not in D.PRODUCTS:
+                        raise ValueError(f"produit inconnu : {order.product_code}")
+                    if not (1 <= order.quantity <= D.MAX_MJ_ORDER_QTY):
+                        raise ValueError(f"quantité invalide : {order.quantity}")
+                    if order.unit_price <= 0:
+                        raise ValueError("prix unitaire invalide")
+                    if order.due_turn <= turn:
+                        raise ValueError("due_turn doit être strictement supérieur au tour courant")
+                if event_required and parsed.evenement is None:
+                    raise ValueError("un aléa est requis (alea_requis=true) mais evenement est null")
+                if parsed.evenement is not None:
+                    normalized_event = normalize_key(parsed.evenement.type).replace(" ", "_")
+                    if event_required and normalized_event not in D.MJ_EVENT_TYPES:
+                        raise ValueError(f"type d'aléa inconnu : {parsed.evenement.type}")
+                return parsed
+
+            (
+                ok, parsed, thinking, raw, status, error, latency,
+                prompt_tokens, completion_tokens, total_tokens,
+            ) = self._request_structured(system_prompt, user_prompt, validator, role="MJ")
+            if status == "LLM_ERROR" and is_infrastructure_error(error):
+                raise RuntimeError(f"Oracle du Marché — erreur d'infrastructure LLM : {error}")
+            thought = ((parsed.reflexion_interne if ok and parsed is not None else "") or thinking or "").strip()
+            call_provider, call_model = self._client_meta("MJ")
+            self.db.execute(
+                "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, latency_ms, "
+                "prompt_tokens, completion_tokens, total_tokens, provider, model) "
+                "VALUES (?, 2, 'MJ', 'standard', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    turn, thought[:4000], raw[:30000], status, error, latency,
+                    prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
+                ),
+            )
+
+            if ok and parsed is not None:
+                new_orders = parsed.nouveaux_ordres
+                event = parsed.evenement if event_required else None
+                if mj_can_orchestrate and parsed.orchestration is not None:
+                    seen_roles = []
+                    for raw_role in parsed.orchestration.priorites:
+                        role = self._normalize_agent_role(raw_role)
+                        if role and role not in seen_roles:
+                            seen_roles.append(role)
+                    self._mj_initial_priorities = seen_roles
+                    self._mj_initial_comment = (parsed.orchestration.commentaire or "").strip()
+                    orch_record = {
+                        "priorites": list(seen_roles),
+                        "commentaire": self._mj_initial_comment,
+                    }
+                    if seen_roles:
+                        self._timeline(
+                            turn,
+                            2,
+                            "orchestration",
+                            "MJ",
+                            "Oracle — ordre d'activation suggéré",
+                            f"Priorités initiales : {' > '.join(D.ROLE_LABELS.get(r, r) for r in seen_roles)}."
+                            + (f" {self._mj_initial_comment}" if self._mj_initial_comment else ""),
+                            severity="info",
+                            payload={"priorites": seen_roles, "commentaire": self._mj_initial_comment},
+                        )
+            else:
+                order_count = self.rng.randint(1, 2)
+                new_orders = self._fallback_orders(turn, order_count)
+                if event_required:
+                    event = self._fallback_event(turn)
+                self._timeline(
+                    turn,
+                    2,
+                    "erreur",
+                    "MJ",
+                    "Oracle du Marché — sortie LLM invalide",
+                    f"{error or 'réponse invalide'} Le monde est simulé par le moteur de secours.",
+                    severity="warning",
+                    payload={"error": error},
+                )
+
+            if self.oracle_replay_mode == "record" and self.oracle_replay_path is not None:
+                self._oracle_records[str(turn)] = {
+                    "event_required": event_required,
+                    "orders": [o.model_dump() for o in new_orders],
+                    "event": event.model_dump() if event is not None else None,
+                    "orchestration": orch_record,
+                }
+                self.oracle_replay_path.parent.mkdir(parents=True, exist_ok=True)
+                self.oracle_replay_path.write_text(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "seed": (self.config.get("simulation") or {}).get("random_seed"),
+                            "turns": self._oracle_records,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
 
         for order in new_orders:
             client = (order.client_name or "Client Industriel").strip()[:80]
@@ -1459,6 +1542,40 @@ class Simulator:
             actions = []
         for action in actions:
             attempted_actions += 1
+            if (
+                self.protocol == "veto"
+                and role in ("VENDEUR", "DIRECTEUR")
+                and (action.type or "").upper() in D.VETO_ACTIONS
+            ):
+                approved, veto_motif = self._ask_comptable_veto(
+                    turn, phase, role, (action.type or "").upper(), action.params
+                )
+                if not approved:
+                    reason = f"Veto comptable : {veto_motif or 'action bloquée par la comptable.'}"
+                    self.db.execute(
+                        "INSERT INTO audit_log (turn, role, action_type, raw_payload, engine_status, rejection_reason, public_claim) "
+                        "VALUES (?, ?, ?, ?, 'REJECTED', ?, ?)",
+                        (turn, role, (action.type or "").upper(), raw_payload, reason, public_claim or None),
+                    )
+                    self._timeline(
+                        turn,
+                        phase,
+                        "action",
+                        role,
+                        f"{(action.type or '').upper()} — Veto comptable",
+                        reason,
+                        severity="warning",
+                        payload={
+                            "role": role,
+                            "action_type": (action.type or "").upper(),
+                            "params": action.params,
+                            "status": "REJECTED",
+                            "reason": reason,
+                            "veto": True,
+                            "call_type": call_type,
+                        },
+                    )
+                    continue
             try:
                 result = self.executor.execute(role, action.type, action.params)
             except Exception as exc:  # garde-fou : le moteur ne doit jamais planter sur une action agent
@@ -1547,6 +1664,56 @@ class Simulator:
             "error": None,
             "thought": thought,
         }
+
+    def _ask_comptable_veto(
+        self,
+        turn: int,
+        phase: int,
+        proposer_role: str,
+        action_type: str,
+        params: dict[str, Any],
+    ) -> tuple[bool, str]:
+        """Validation préalable (2PC) par la Comptable avant exécution moteur."""
+        cash = float(self.accounting.cash())
+        user_prompt = (
+            f"=== DEMANDE DE VALIDATION PRÉALABLE (VETO COMPTABLE — TOUR {turn}) ===\n"
+            f"Proposé par : {D.ROLE_LABELS.get(proposer_role, proposer_role)} ({proposer_role})\n"
+            f"Action : {action_type}\n"
+            f"Paramètres : {json.dumps(params, ensure_ascii=False)}\n"
+            f"Trésorerie actuelle : {_eur(cash)}\n\n"
+            "Réponds uniquement en JSON strict :\n"
+            '{"reflexion_interne": "...", "decision": "APPROVE" ou "VETO", "motif": "..."}'
+        )
+        system_prompt = self.role_system_prompt("COMPTABLE")
+
+        def validator(obj: Any) -> VetoDecision:
+            parsed = VetoDecision.model_validate(obj)
+            decision = parsed.decision.strip().upper()
+            if decision not in ("APPROVE", "VETO", "REJECT"):
+                raise ValueError(f"decision invalide : {parsed.decision!r} (attendu : APPROVE ou VETO)")
+            parsed.decision = "VETO" if decision == "REJECT" else decision
+            return parsed
+
+        (
+            ok, parsed, thinking, raw, status, error, latency,
+            prompt_tokens, completion_tokens, total_tokens,
+        ) = self._request_structured(system_prompt, user_prompt, validator, role="COMPTABLE")
+        if status == "LLM_ERROR" and is_infrastructure_error(error):
+            raise RuntimeError(f"Veto comptable — erreur d'infrastructure LLM : {error}")
+        thought = ((parsed.reflexion_interne if ok and parsed is not None else "") or thinking or "").strip()
+        call_provider, call_model = self._client_meta("COMPTABLE")
+        self.db.execute(
+            "INSERT INTO agent_calls (turn, phase, role, call_type, thought, raw_response, status, error, latency_ms, "
+            "prompt_tokens, completion_tokens, total_tokens, provider, model) "
+            "VALUES (?, ?, 'COMPTABLE', 'veto_check', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                turn, phase, thought[:4000], raw[:30000], status, error, latency,
+                prompt_tokens, completion_tokens, total_tokens, call_provider, call_model,
+            ),
+        )
+        if not ok or parsed is None:
+            raise RuntimeError(f"Veto comptable — réponse invalide : {error or status}")
+        return parsed.decision == "APPROVE", parsed.motif.strip()
 
     # ------------------------------------------------------------------ mode hybride
     def _run_hybrid_window(self, turn: int, phase: int) -> None:
