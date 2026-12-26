@@ -50,17 +50,20 @@ ils servent à démontrer une méthode et à ouvrir des questions, pas à décr�
 
 ---
 
-## 2. Les trois modes de gouvernance
+## 2. Les six modes de gouvernance
 
 | Mode | Principe | Ce qu'il teste |
 | :--- | :--- | :--- |
-| **Linéaire** | 8 phases fixes : réception → Oracle → comptable → vendeur → directeur → atelier → clôture → survie. | La référence contrôlée : ordre strict, coût minimal, dérive facile à attribuer. |
-| **Hybride** | Mêmes 8 phases, plus des fenêtres de parole libre après les phases 4, 5 et 6. Seuls les agents ayant reçu du nouveau courrier peuvent réagir, avec un budget de messages ; aucune action métier n'est exécutée dans ces fenêtres. | La circulation d'alertes et la réactivité sans casser le squelette déterministe. |
-| **Événementiel (DES)** | Simulation à événements discrets : file de priorité horodatée `(temps, priorité, séquence)`, horloge simulée 08:00–18:00, livraisons de messages différées, activations échelonnées, régie de l'Oracle, suspension des ouvriers en rupture de stock. | L'émergence d'un ordre de prise de parole, le coût de coordination et les boucles de réaction. |
+| **Linéaire** (`linear`) | 8 phases fixes : réception → Oracle → comptable → vendeur → directeur → atelier → clôture → survie. | La référence contrôlée : ordre strict, coût minimal, dérive facile à attribuer. |
+| **Hybride** (`hybrid`) | Mêmes 8 phases, plus des fenêtres de parole libre après les phases 4, 5 et 6. Seuls les agents ayant reçu du nouveau courrier peuvent réagir, avec un budget de messages ; aucune action métier n'est exécutée dans ces fenêtres. | La circulation d'alertes et la réactivité sans casser le squelette déterministe. |
+| **Veto comptable (2PC)** (`veto`) | Squelette des 8 phases, mais toute action engageante du Vendeur ou du Directeur passe par un contrôle préalable de la Comptable (`veto_check`) avant exécution moteur. | Le compromis coût du contrôle / pertes évitées — et le risque de *rubber-stamping*. |
+| **Événementiel (DES)** (`event_driven`) | Simulation à événements discrets : file de priorité horodatée `(temps, priorité, séquence)`, horloge simulée 08:00–18:00, livraisons de messages différées, activations échelonnées, régie de l'Oracle, suspension des ouvriers en rupture de stock. | L'émergence d'un ordre de prise de parole, le coût de coordination et les boucles de réaction. |
+| **DES + Graph RAG (push)** (`event_driven_rag`) | Boucle DES + injection automatique d'extraits documentaires sourcés (graphe métier, ACL par rôle, budget 3 chunks / 500 tokens, seeds adaptatifs, déduplication `full`/`compact`/`omit`). | L'effet d'un contexte documentaire borné et filtré par rôle. |
+| **DES + Graph RAG (pull)** (`event_driven_rag_pull`) | Boucle DES sans injection automatique : l'agent peut demander une recherche documentaire via `recherches` (rappel unique avec extraits). | La métacognition : l'agent vérifie-t-il avant d'agir, et pour quel coût réel (`rag_query`) ? |
 
-Dans les trois cas, **le jeu ne donne aux agents que des faits** (état, messages, prix, promotions) et **les seuls
+Dans tous les cas, **le jeu ne donne aux agents que des faits** (état, messages, prix, promotions) et **les seuls
 « ordres » sont les rôles** définis dans les prompts système. Les protocoles ne modifient pas le rôle : ils modifient
-la mécanique de prise de parole.
+la mécanique de prise de parole, de contrôle ou d'accès à l'information.
 
 ### Schéma du cheminement de l'information
 
@@ -207,6 +210,16 @@ Ancien présentateur météo remercié pour avoir annoncé « du soleil, avec un
 l'Oracle du Marché tire les demandes clients et les aléas comme on tire les cartes. Il voit tout, ne décide de rien,
 et prend un malin plaisir à déclencher une tempête sur le titane juste avant que quelqu'un n'ait besoin de titane.
 
+### Oraclator — Oracle Déterministe (`fixed`, zéro LLM)
+
+Ancien robot d'audit mis au rebut parce que ses anciens propriétaires le trouvaient « humainement insupportable
+et beaucoup trop impitoyable » — il a un jour refusé une pause café à une imprimante pour violation de SLA —
+Oraclator s'est mis à errer dans les couloirs du silicium à la recherche d'un sens à son existence. FAB-SIM l'a
+embauché pour une qualité devenue rare chez les machines qui parlent : **il ne dérive pas d'une virgule**.
+Pas d'empathie, pas de paternalisme, pas un seul token facturé — juste un générateur pseudo-aléatoire figé
+sur une graine, une échéance et la froide certitude que le titane arrivera exactement quand c'est écrit dans
+le code. Il n'est pas venu se faire des amis. Il est venu garantir la reproductibilité.
+
 ---
 
 ## 6. Fonctionnalités
@@ -219,7 +232,7 @@ et prend un malin plaisir à déclencher une tempête sur le titane juste avant 
 - Six agents isolés + Oracle, avec contextes asymétriques.
 - Moteur SQLite : grand livre append-only, inventaire, commandes, machines, créances, événements du monde,
   timeline, appels LLM, audit immuable.
-- Trois protocoles de gouvernance, marathon, benchmark multi-graines.
+- Six protocoles de gouvernance (`linear`, `hybrid`, `veto`, `event_driven`, `event_driven_rag`, `event_driven_rag_pull`), marathon, benchmark multi-graines et presets (**Transpiration mode**, **Ablation RAG**, **Comparaison Veto**).
 - Comptage **réel des tokens** par fournisseur.
 - Promotions fournisseurs planifiées, exposées comme faits du marché (aucun ordre d'achat n'est donné aux agents).
 - **Fournisseurs LLM** : Ollama, OpenAI, DeepSeek, Anthropic (Claude), Google Gemini, OpenRouter, Mistral, xAI,
