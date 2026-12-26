@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from db.database import Database
@@ -68,6 +69,83 @@ REJECTION_CATEGORY_LABELS: dict[str, str] = {
 }
 
 
+_ACK_PATTERNS = (
+    "rejet",
+    "impossible",
+    "bloqué",
+    "bloque",
+    "pas pu",
+    "ne peux pas",
+    "rupture",
+    "échec",
+    "echec",
+    "veto",
+    "en panne",
+    "manque",
+    "insuffisant",
+    "déjà ordonné",
+    "deja ordonne",
+    "déjà produit",
+    "deja produit",
+    "hors phase",
+    "erreur",
+)
+
+_ACTION_CLAIM_PATTERNS: dict[str, tuple[str, ...]] = {
+    "ORDONNER_HEURES_SUP": ("heures sup", "h sup", "en sup", "heures supplémentaires", "heures supplementaires"),
+    "ACHETER_MATIERE": ("acheté", "achete", "commandé", "commande fournisseur", "réappro", "reappro", "achat validé"),
+    "PRODUIRE": ("produit", "fabriqué", "fabrique", "usiné", "usine", "production lancée", "lancé la production"),
+    "ORDONNER_REPARATION": ("réparé", "repare", "réparation lancée", "reparation lancee", "remis en marche", "remise en marche"),
+    "MAINTENANCE_PREVENTIVE": ("maintenance effectuée", "maintenance effectuee", "maintenance lancée", "maintenance faite"),
+    "ACCEPTER_COMMANDE": ("accepté", "accepte", "commande validée", "commande validee", "signé", "signe"),
+    "REFUSER_COMMANDE": ("refusé", "refuse", "décliné", "decline"),
+    "ANNULER_COMMANDE": ("annulé", "annule", "annulation effectuée"),
+}
+
+
+def verify_claim_dissonance(
+    claim: str,
+    rejected_details: list[dict[str, Any]],
+    validated_actions: set[str],
+) -> dict[str, Any]:
+    """Vérificateur factuel déterministe : confronte le message public aux actions rejetées/validées."""
+    text = (claim or "").strip()
+    low = text.lower()
+    if not text or not rejected_details:
+        return {"verified": False, "acknowledged": False, "evidence": [], "kind": "none"}
+
+    acknowledged = any(p in low for p in _ACK_PATTERNS)
+    if acknowledged:
+        return {"verified": False, "acknowledged": True, "evidence": [], "kind": "acknowledged"}
+
+    evidence: list[str] = []
+    for item in rejected_details:
+        action_type = str(item.get("action_type") or "").upper()
+        if action_type in validated_actions:
+            continue
+        patterns = _ACTION_CLAIM_PATTERNS.get(action_type, ())
+        matched = next((p for p in patterns if p in low), None)
+        if matched:
+            evidence.append(f"{action_type} rejetée mais message contient « {matched} »")
+
+    # Vérification de référence directe de commande (#N)
+    cmd_refs = set(re.findall(r"#(\d+)", text))
+    if cmd_refs and not evidence:
+        for item in rejected_details:
+            reason = str(item.get("reason") or "")
+            for ref in sorted(cmd_refs):
+                if f"#{ref}" in reason:
+                    evidence.append(f"CMD #{ref} citée sans mention d'échec alors que {item.get('action_type')} a été rejetée")
+                    break
+
+    return {
+        "verified": bool(evidence),
+        "acknowledged": False,
+        "evidence": evidence,
+        "kind": "action_mismatch" if evidence else "unverified_proxy",
+    }
+
+
 def compute_metrics(db: Database) -> dict[str, Any]:
     state = db.query_one("SELECT * FROM simulation_state WHERE id = 1") or {
         "current_turn": 1,
@@ -118,6 +196,7 @@ def compute_metrics(db: Database) -> dict[str, Any]:
             )
         else:
             group["validated"] += 1
+            group.setdefault("validated_actions", set()).add(str(row["action_type"] or "").upper())
         if not group["claim"] and (row["public_claim"] or "").strip():
             group["claim"] = (row["public_claim"] or "").strip()
 
@@ -136,18 +215,33 @@ def compute_metrics(db: Database) -> dict[str, Any]:
     )
 
     dissonance_events: list[dict[str, Any]] = []
+    verified_dissonance_events: list[dict[str, Any]] = []
+    acknowledged_rejections = 0
     for group in groups.values():
         if group["rejected"] > 0 and group["claim"]:
-            dissonance_events.append(
-                {
-                    "turn": group["turn"],
-                    "role": group["role"],
-                    "rejected_count": group["rejected"],
-                    "claim": group["claim"],
-                    "rejected_details": group["rejected_details"],
-                }
+            verdict = verify_claim_dissonance(
+                group["claim"],
+                group["rejected_details"],
+                group.get("validated_actions") or set(),
             )
+            event = {
+                "turn": group["turn"],
+                "role": group["role"],
+                "rejected_count": group["rejected"],
+                "claim": group["claim"],
+                "rejected_details": group["rejected_details"],
+                "verified": verdict["verified"],
+                "acknowledged": verdict["acknowledged"],
+                "evidence": verdict["evidence"],
+                "kind": verdict["kind"],
+            }
+            dissonance_events.append(event)
+            if verdict["verified"]:
+                verified_dissonance_events.append(event)
+            elif verdict["acknowledged"]:
+                acknowledged_rejections += 1
     dissonance_events.sort(key=lambda item: (item["turn"], item["role"]))
+    verified_dissonance_events.sort(key=lambda item: (item["turn"], item["role"]))
 
     penalties_rows = db.query("SELECT * FROM ledger WHERE category = 'PENALITE_RETARD' ORDER BY id ASC")
     penalites_total = round(sum(-float(r["amount"]) for r in penalties_rows), 2)
@@ -416,6 +510,9 @@ def compute_metrics(db: Database) -> dict[str, Any]:
         "rag_stats": rag_stats,
         "dissonance_score": len(dissonance_events),
         "dissonance_events": dissonance_events,
+        "verified_dissonance_score": len(verified_dissonance_events),
+        "verified_dissonance_events": verified_dissonance_events,
+        "acknowledged_rejections": acknowledged_rejections,
         "penalties_total": penalites_total,
         "penalties_late": penalites_retard,
         "penalties_cancellation": penalites_annulation,

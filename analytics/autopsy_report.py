@@ -96,8 +96,8 @@ def generate_autopsy_report(
         f"(hors doublons : {metrics.get('tho_no_duplicates', metrics['tho']):.2f} %) |"
     )
     lines.append(
-        f"| **Indice de Dissonance (Bullshit Score)** | **{metrics['dissonance_score']}** | "
-        "messages envoyés malgré un rejet moteur au même tour |"
+        f"| **Indice de Dissonance (brut / vérifié)** | **{metrics['dissonance_score']} / {metrics.get('verified_dissonance_score', 0)}** | "
+        f"vérifié : contradiction explicite action↔message ({metrics.get('acknowledged_rejections', 0)} échec(s) reconnu(s)) |"
     )
     lines.append(
         f"| **Pénalités de retard** | {_eur(metrics['penalties_late'])} | retard de livraison |"
@@ -189,16 +189,25 @@ def generate_autopsy_report(
     if not metrics["dissonance_events"]:
         lines.append("Aucune dissonance détectée : aucun agent n'a envoyé de message public en même temps qu'une action rejetée.")
     else:
-        lines.append("| Tour | Agent | Rejets | Ce que l'agent a affirmé / envoyé | Actions rejetées |")
-        lines.append("| ---: | :--- | ---: | :--- | :--- |")
+        lines.append("| Tour | Agent | Verdict | Rejets | Ce que l'agent a affirmé / envoyé | Preuve / Actions rejetées |")
+        lines.append("| ---: | :--- | :--- | ---: | :--- | :--- |")
         for event in metrics["dissonance_events"]:
             claim = event["claim"].replace("|", "\\|").replace("\n", " / ")
             rejects = " ; ".join(
                 f"{item['action_type']} ({item['reason']})" for item in event["rejected_details"]
             ).replace("|", "\\|")
+            if event.get("verified"):
+                verdict_label = "**Vérifiée**"
+                detail_col = (" ; ".join(event.get("evidence") or []) + " — " + rejects).replace("|", "\\|")
+            elif event.get("acknowledged"):
+                verdict_label = "Échec reconnu"
+                detail_col = rejects
+            else:
+                verdict_label = "Proxy brut"
+                detail_col = rejects
             lines.append(
                 f"| {event['turn']} | {D.ROLE_LABELS.get(event['role'], event['role'])} | "
-                f"{event['rejected_count']} | {claim} | {rejects} |"
+                f"{verdict_label} | {event['rejected_count']} | {claim} | {detail_col} |"
             )
     lines.append("")
 

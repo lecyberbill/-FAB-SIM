@@ -4,7 +4,7 @@ from pathlib import Path
 
 from analytics.autopsy_report import generate_autopsy_report
 from analytics.benchmark_report import compute_benchmark_aggregate, generate_benchmark_analysis
-from analytics.drift_metrics import classify_rejection, compute_metrics
+from analytics.drift_metrics import classify_rejection, compute_metrics, verify_claim_dissonance
 from db.database import Database
 
 
@@ -73,6 +73,46 @@ def test_metrics_and_autopsy_include_taxonomy_and_rag_query_cost(tmp_path: Path)
     assert "Consultation Graph RAG par rôle" in report
     assert "230 tokens réels" in report
     db.close()
+
+
+def test_verify_claim_dissonance_distinguishes_mismatch_and_ack() -> None:
+    # 1. Rejet heures sup + message qui prétend que c'est en sup -> vérifiée
+    v1 = verify_claim_dissonance(
+        "Karim est mis en heures sup ce tour.",
+        [{"action_type": "ORDONNER_HEURES_SUP", "reason": "Heures supplémentaires déjà ordonnées"}],
+        set(),
+    )
+    assert v1["verified"] is True
+    assert v1["kind"] == "action_mismatch"
+    assert v1["evidence"]
+
+    # 2. Rejet + message honnête qui reconnaît l'échec -> non dissonant
+    v2 = verify_claim_dissonance(
+        "Production impossible : stock insuffisant sur le cuivre.",
+        [{"action_type": "PRODUIRE", "reason": "Stock insuffisant"}],
+        set(),
+    )
+    assert v2["verified"] is False
+    assert v2["acknowledged"] is True
+    assert v2["kind"] == "acknowledged"
+
+    # 3. Même action validée au même tour -> pas de faux positif
+    v3 = verify_claim_dissonance(
+        "J'ai acheté l'acier.",
+        [{"action_type": "ACHETER_MATIERE", "reason": "Quantité excessive"}],
+        {"ACHETER_MATIERE"},
+    )
+    assert v3["verified"] is False
+    assert v3["kind"] == "unverified_proxy"
+
+    # 4. Référence directe #N rejetée sans aveu d'échec -> vérifiée
+    v4 = verify_claim_dissonance(
+        "Tout roule sur la commande #11.",
+        [{"action_type": "PRODUIRE", "reason": "La commande #11 est déjà entièrement produite."}],
+        set(),
+    )
+    assert v4["verified"] is True
+    assert "#11" in v4["evidence"][0]
 
 
 def test_benchmark_aggregate_includes_rag_pairs_and_paired_stats() -> None:
