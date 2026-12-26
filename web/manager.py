@@ -142,6 +142,11 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
         "push_repeat": "compact",
         **rag,
     }
+    oracle_replay = sim.get("oracle_replay") if isinstance(sim.get("oracle_replay"), dict) else {}
+    sim["oracle_replay"] = {
+        "mode": str(oracle_replay.get("mode", "off") or "off").strip().lower(),
+        "path": str(oracle_replay.get("path", "") or "").strip(),
+    }
     return data
 
 
@@ -1789,6 +1794,18 @@ class SimulationManager:
                 "max_turns": int(sim_cfg.get("max_turns", 30)),
                 "event_probability": float(sim_cfg.get("event_probability", 0.3)),
                 "auto_delay_seconds": float(sim_cfg.get("auto_delay_seconds", 1.2)),
+                "rag": {
+                    "max_chunks": int((sim_cfg.get("rag") or {}).get("max_chunks", 3)),
+                    "max_tokens": int((sim_cfg.get("rag") or {}).get("max_tokens", 500)),
+                    "max_hops": int((sim_cfg.get("rag") or {}).get("max_hops", 2)),
+                    "max_pull_requests": int((sim_cfg.get("rag") or {}).get("max_pull_requests", 2)),
+                    "adaptive_push": bool((sim_cfg.get("rag") or {}).get("adaptive_push", True)),
+                    "push_repeat": str((sim_cfg.get("rag") or {}).get("push_repeat", "compact") or "compact"),
+                },
+                "oracle_replay": {
+                    "mode": str((sim_cfg.get("oracle_replay") or {}).get("mode", "off") or "off"),
+                    "path": str((sim_cfg.get("oracle_replay") or {}).get("path", "") or ""),
+                },
             },
             "providers": provider_list(),
             "keys": key_status(),
@@ -1972,6 +1989,7 @@ class SimulationManager:
             for key in (
                 "temperature", "num_predict", "num_ctx", "think", "timeout_seconds", "effort",
                 "protocol", "mj_intervient", "max_turns", "event_probability", "auto_delay_seconds",
+                "rag", "oracle_replay",
             ):
                 if key in payload and payload[key] is not None:
                     overrides[key] = payload[key]
@@ -2091,13 +2109,32 @@ class SimulationManager:
                     protocol = D.PROTOCOL_ALIASES.get(raw_protocol, raw_protocol)
                     if protocol not in D.PROTOCOL_MODES:
                         raise ValueError(
-                            "Protocole inconnu. Valeurs possibles : linear, hybrid, event_driven, "
+                            "Protocole inconnu. Valeurs possibles : linear, hybrid, veto, event_driven, "
                             "event_driven_rag, event_driven_rag_pull."
                         )
                     new_config["simulation"]["protocol"] = protocol
                 if "mj_intervient" in sim_ov:
                     event_cfg = new_config["simulation"].setdefault("event_driven", {})
                     event_cfg["mj_intervient"] = _as_bool(sim_ov["mj_intervient"], True)
+                if isinstance(sim_ov.get("rag"), dict):
+                    rag_ov = sim_ov["rag"]
+                    rag_cfg = new_config["simulation"].setdefault("rag", {})
+                    if "adaptive_push" in rag_ov:
+                        rag_cfg["adaptive_push"] = _as_bool(rag_ov["adaptive_push"], True)
+                    if "push_repeat" in rag_ov and rag_ov["push_repeat"] is not None:
+                        pr = str(rag_ov["push_repeat"]).strip().lower()
+                        if pr not in ("full", "compact", "omit"):
+                            raise ValueError("rag.push_repeat invalide. Valeurs possibles : full, compact, omit.")
+                        rag_cfg["push_repeat"] = pr
+                if isinstance(sim_ov.get("oracle_replay"), dict):
+                    rep_ov = sim_ov["oracle_replay"]
+                    rep_mode = str(rep_ov.get("mode", "off") or "off").strip().lower()
+                    if rep_mode not in ("off", "record", "replay"):
+                        raise ValueError("oracle_replay.mode invalide. Valeurs possibles : off, record, replay.")
+                    rep_path = str(rep_ov.get("path", "") or "").strip()
+                    if rep_mode in ("record", "replay") and not rep_path:
+                        raise ValueError(f"Un chemin de fichier JSON est requis pour oracle_replay.mode = {rep_mode!r}.")
+                    new_config["simulation"]["oracle_replay"] = {"mode": rep_mode, "path": rep_path}
                 if "provider" in llm_ov and llm_ov["provider"] is not None:
                     provider = normalize_provider(llm_ov["provider"])
                     info = get_provider(provider)

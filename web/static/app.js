@@ -2364,6 +2364,26 @@
         <div class="form-field"><label for="setTurns">Tours maximum</label><input id="setTurns" name="max_turns" type="number" min="1" max="100" step="1" value="${esc(simSettings.max_turns ?? 30)}"></div>
         <div class="form-field"><label for="setEventProb">Probabilité d'aléa (%)</label><input id="setEventProb" name="event_probability" type="number" min="0" max="100" step="5" value="${esc(Math.round(num(simSettings.event_probability, 0.3) * 100))}"></div>
         <div class="form-field"><label for="setDelay">Pause auto entre tours (s)</label><input id="setDelay" name="auto_delay_seconds" type="number" min="0" max="30" step="0.1" value="${esc(simSettings.auto_delay_seconds ?? 1.2)}"></div>
+        <div class="form-section-title">Laboratoire &amp; reproductibilité</div>
+        <div class="form-field"><label for="setOracleReplayMode">Replay Oracle</label>
+          <select id="setOracleReplayMode" name="oracle_replay_mode">
+            <option value="off" ${(simSettings.oracle_replay?.mode || 'off') === 'off' ? 'selected' : ''}>Désactivé (normal)</option>
+            <option value="record" ${simSettings.oracle_replay?.mode === 'record' ? 'selected' : ''}>Enregistrer (record)</option>
+            <option value="replay" ${simSettings.oracle_replay?.mode === 'replay' ? 'selected' : ''}>Rejouer (replay)</option>
+          </select>
+        </div>
+        <div class="form-field"><label for="setOracleReplayPath">Fichier de trace Oracle (JSON)</label><input id="setOracleReplayPath" name="oracle_replay_path" type="text" placeholder="benchmarks/oracle_seed42.json" value="${esc(simSettings.oracle_replay?.path || '')}"></div>
+        <div class="form-field"><label for="setRagPushRepeat">Répétition RAG push</label>
+          <select id="setRagPushRepeat" name="rag_push_repeat">
+            <option value="compact" ${(simSettings.rag?.push_repeat || 'compact') === 'compact' ? 'selected' : ''}>Compact (rappel condensé)</option>
+            <option value="full" ${simSettings.rag?.push_repeat === 'full' ? 'selected' : ''}>Full (texte complet)</option>
+            <option value="omit" ${simSettings.rag?.push_repeat === 'omit' ? 'selected' : ''}>Omit (non réinjecté)</option>
+          </select>
+        </div>
+        <div class="form-field full">
+          <label class="check-row" for="setRagAdaptive"><input type="checkbox" id="setRagAdaptive" name="rag_adaptive_push" ${simSettings.rag?.adaptive_push !== false ? 'checked' : ''}>
+            <span class="check-text"><strong>RAG push adaptatif</strong> — dérive les nœuds d'entrée du graphe selon la situation réelle (commandes en retard, manques matières, pannes machines).</span></label>
+        </div>
       </div>
       <div class="modal-warning">Enregistrer ces réglages <strong>réinitialise la simulation en cours</strong> et efface la base SQLite ainsi que le rapport d'autopsie. Les réglages non secrets sont écrits dans <code>config.yaml</code> ; les clés API restent uniquement dans le fichier local du dossier utilisateur. L'historique comparatif des runs terminés est conservé.</div>
       <div class="modal-actions">
@@ -2849,7 +2869,15 @@
         mj_intervient: Boolean($('#setMj')?.checked),
         max_turns: Number($('#setTurns').value),
         event_probability: Number($('#setEventProb').value) / 100,
-        auto_delay_seconds: Number($('#setDelay').value)
+        auto_delay_seconds: Number($('#setDelay').value),
+        oracle_replay: {
+          mode: $('#setOracleReplayMode')?.value || 'off',
+          path: ($('#setOracleReplayPath')?.value || '').trim()
+        },
+        rag: {
+          adaptive_push: Boolean($('#setRagAdaptive')?.checked),
+          push_repeat: $('#setRagPushRepeat')?.value || 'compact'
+        }
       };
       if (submitBtn) submitBtn.disabled = true;
       let data = null;
