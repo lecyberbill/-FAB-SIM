@@ -2084,7 +2084,10 @@ class SimulationManager:
                     **{
                         k: v
                         for k, v in flat.items()
-                        if k in ("max_turns", "event_probability", "auto_delay_seconds", "protocol", "mj_intervient")
+                        if k in (
+                            "max_turns", "event_probability", "auto_delay_seconds",
+                            "protocol", "mj_intervient", "rag", "oracle_replay",
+                        )
                     },
                 }
                 llm_ov = {

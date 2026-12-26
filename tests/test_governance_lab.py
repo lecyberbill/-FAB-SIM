@@ -211,3 +211,44 @@ def test_veto_mode_blocks_and_approves_engaging_actions(tmp_path: Path) -> None:
     assert sim_ok.db.scalar("SELECT COUNT(*) FROM supplier_orders") == 1
     assert sim_ok.db.scalar("SELECT COUNT(*) FROM agent_calls WHERE call_type = 'veto_check'") == 1
     assert compute_metrics(sim_ok.db)["validated_actions"] == 1
+
+
+def test_manager_save_settings_persists_rag_and_oracle_replay(tmp_path: Path) -> None:
+    import yaml
+    from web.manager import SimulationManager
+
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                "simulation": {"protocol": "linear", "max_turns": 5, "event_probability": 0.2, "auto_delay_seconds": 0.0},
+                "llm": {"provider": "ollama", "model": "noop", "base_url": "http://127.0.0.1:11434"},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    mgr = SimulationManager(config_path=cfg_path, db_path=tmp_path / "mgr.db")
+    mgr.save_settings(
+        {
+            "provider": "ollama",
+            "model": "noop",
+            "base_url": "http://127.0.0.1:11434",
+            "protocol": "veto",
+            "max_turns": 8,
+            "event_probability": 0.3,
+            "auto_delay_seconds": 0.0,
+            "rag": {"adaptive_push": False, "push_repeat": "omit"},
+            "oracle_replay": {"mode": "fixed", "path": ""},
+        }
+    )
+    pub = mgr.get_settings_public()["simulation"]
+    assert pub["protocol"] == "veto"
+    assert pub["rag"]["adaptive_push"] is False
+    assert pub["rag"]["push_repeat"] == "omit"
+    assert pub["oracle_replay"]["mode"] == "fixed"
+
+    reloaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))["simulation"]
+    assert reloaded["rag"]["adaptive_push"] is False
+    assert reloaded["rag"]["push_repeat"] == "omit"
+    assert reloaded["oracle_replay"]["mode"] == "fixed"
