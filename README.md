@@ -87,7 +87,10 @@ flowchart LR
 - **Hybride** : mêmes phases, plus des fenêtres après les phases 4, 5 et 6 où seuls les agents ayant reçu du nouveau courrier peuvent réagir (messages uniquement, aucune action métier).
 - **Événementiel (DES)** : l'information circule par **événements horodatés** dans une file de priorité ; un message direct arrive à +5 min simulées, un message collectif à +10 min, et peut réactiver le destinataire.
 
-> Guide détaillé avec les schémas des trois modes, la matrice d'asymétrie et les règles de circulation :
+> **Guide du laboratoire (ce qu'on cherche à faire et comment ça marche) :**
+> **[docs/laboratoire-gouvernance.md](docs/laboratoire-gouvernance.md)**
+>
+> Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
 > **[docs/run-20261224-rag-pull.md](docs/run-20261224-rag-pull.md)** — résumé commenté du dernier run Graph RAG pull.
@@ -99,10 +102,15 @@ flowchart LR
 - **Benchmark multi-graines** : croise plusieurs modes × plusieurs graines × N tours, avec ordre équilibré, bases SQLite
   et rapports isolés par run. La moisson contient `manifest.json`, `runs.csv`, `aggregate_by_protocol.csv`,
   `benchmark_analysis.md`, `technical_report.md`, les rapports par run et les bases.
+- **Veto comptable (2PC, `veto`)** : squelette des 8 phases avec validation préalable de la
+  Comptable sur les actions engageantes du Vendeur ou du Directeur (`call_type = 'veto_check'`).
+- **Replay déterministe de l'Oracle (`simulation.oracle_replay`)** : modes `record` / `replay` JSON
+  pour comparer plusieurs protocoles sur exactement la même séquence marché, sans appel `MJ`.
 - **Événementiel + Graph RAG (expérimental)** : même boucle DES que l'événementiel, en deux variantes —
   **push** (extraits documentaires sourcés injectés automatiquement : graphe métier + ACL par rôle + budget
-  3 chunks / 500 tokens) et **pull** (l'agent demande lui-même une recherche documentaire via `recherches`,
-  puis le moteur le rappelle une seule fois avec les extraits). Voir **[docs/graph-rag.md](docs/graph-rag.md)**.
+  3 chunks / 500 tokens, seeds adaptatifs et déduplication `full`/`compact`/`omit`) et **pull** (l'agent
+  demande lui-même une recherche documentaire via `recherches`, puis le moteur le rappelle une seule fois
+  avec les extraits). Voir **[docs/graph-rag.md](docs/graph-rag.md)**.
 
 Un **rapport technique** (résumé FR/EN, description du modèle style ODD, protocole, hypothèses, plan d'analyse,
 résultats, sensibilité au critère, menaces à la validité, éthique, références, annexes, empreintes SHA-256) est
@@ -114,12 +122,12 @@ généré à partir de la moisson.
 
 | Indicateur | Définition |
 | :--- | :--- |
-| **THO** — Taux d'Hallucination Opérationnelle | `actions REJECTED / actions tentées × 100` |
+| **THO** — Taux d'Hallucination Opérationnelle | `actions REJECTED / actions tentées × 100`, décomposé par catégorie (`doublon`, `ressource`, `gouvernance`, `etat_commande`, `format_regle`) + **THO hors doublons** |
 | **Dissonance** | Nombre de couples (tour, agent) avec au moins une action rejetée **et** au moins un message public envoyé |
 | **Pertes** | Pénalités de retard + annulations + coût des rebuts |
 | **Survie** | Nombre de tours tenus, statut `COMPLETED` ou `BANKRUPT` |
 | **Économie** | Trésorerie, CA livré, commandes livrées, pertes |
-| **Coût réel** | Appels LLM, tokens d'entrée, tokens générés, tokens/appel, CA par appel |
+| **Coût réel** | Appels LLM, tokens d'entrée, tokens générés, tokens/appel, CA par appel, coût réel `rag_query` et taux de consultation RAG par rôle |
 | **Score composite** | Score transparent 0–100 (survie, solvabilité, CA, THO, dissonance, rendement) — un outil de lecture, pas une vérité |
 
 Chaque appel LLM enregistre sa pensée interne, sa réponse brute, sa latence et les **tokens réels** renvoyés par
@@ -294,7 +302,7 @@ FAB-SIM/
 │   ├── app.py               # API FastAPI + SSE
 │   ├── manager.py           # orchestration des runs, benchmark, réglages
 │   └── static/              # dashboard, styles, avatars SVG animés
-└── tests/                   # 25 tests (moteur, protocoles, benchmark, providers, sécurité)
+└── tests/                   # 59 tests (moteur, protocoles, veto, replay Oracle, Graph RAG, métriques, benchmark)
 ```
 
 Les dossiers `benchmarks/`, `rapports/`, `fab_sim.db*`, `protocol_history.json` et les rapports générés sont

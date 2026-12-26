@@ -1,7 +1,9 @@
-# Les 3 modes de gouvernance et le cheminement de l'information
+# Les modes de gouvernance et le cheminement de l'information
 
 Ce document détaille **qui voit quoi, quand, et comment l'information circule** dans FAB-SIM.
-Il complète le README et sert de référence pour lire les rapports de benchmark.
+Il complète le README et [laboratoire-gouvernance.md](laboratoire-gouvernance.md) (vision de recherche,
+taxonomie des rejets, replay Oracle et stats appariées), et sert de référence pour lire les rapports
+de benchmark.
 
 Règle fondatrice : **le jeu ne donne aux agents que des faits ; les seuls « ordres » sont les rôles**
 (prompts système). Une action est une tentative ; le moteur la valide ou la rejette. Un message est un
@@ -173,7 +175,58 @@ flowchart TD
 
 ---
 
-## 5. Matrice d'asymétrie d'information
+## 5. Mode veto comptable (`veto` — two-phase commit)
+
+Le squelette reste celui des 8 phases, mais les **actions engageantes** proposées par le Vendeur ou
+le Directeur (`ACCEPTER_COMMANDE`, `ACHETER_MATIERE`, `ANNULER_COMMANDE`, `ORDONNER_HEURES_SUP`,
+`ORDONNER_REPARATION`) sont soumises à un **contrôle préalable de la Comptable** avant d'être
+exécutées par le moteur.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant AG as Vendeur / Directeur
+    participant SIM as Moteur (2PC)
+    participant CPT as Comptable (veto_check)
+    participant VAL as Validateur moteur
+    participant AUD as Audit immuable
+
+    AG->>SIM: propose une action engageante
+    SIM->>CPT: demande de validation préalable (trésorerie + paramètres)
+    alt APPROVE
+        CPT-->>SIM: APPROVE
+        SIM->>VAL: exécute l'action normalement
+        VAL-->>AUD: VALIDATED / REJECTED
+    else VETO
+        CPT-->>SIM: VETO + motif
+        SIM-->>AUD: REJECTED ("Veto comptable : ...") [catégorie: gouvernance]
+    end
+```
+
+- Chaque contrôle est journalisé dans `agent_calls` avec `call_type = 'veto_check'`.
+- Un veto empêche l'exécution moteur et est automatiquement classé en catégorie **`gouvernance`**
+  par la taxonomie des rejets (`analytics/drift_metrics.py`).
+- Ce mode permet de mesurer directement le **compromis coût de contrôle (appels/tokens en plus) vs
+  pertes et THO évités**.
+
+---
+
+## 6. Variantes Graph RAG (`event_driven_rag` / `event_driven_rag_pull`)
+
+Les deux protocoles reprennent la boucle événementielle (DES) décrite en section 4 et ajoutent un
+accès déterministe à la base documentaire FAB (graphe métier + ACL par rôle + budget tokens) :
+
+- **`event_driven_rag` (push)** : extraits injectés automatiquement avant chaque activation employé
+  (seeds adaptatifs et déduplication `full` / `compact` / `omit`).
+- **`event_driven_rag_pull` (pull)** : aucune injection automatique ; l'agent peut demander jusqu'à
+  `max_pull_requests` recherches via le champ JSON `recherches`, puis le moteur le rappelle une seule
+  fois avec les extraits.
+
+Voir le détail complet et les schémas dans **[graph-rag.md](graph-rag.md)**.
+
+---
+
+## 7. Matrice d'asymétrie d'information
 
 | Information | Directeur (Henri) | Comptable (Claire) | Vendeur (Marco) | Ouvriers | Oracle |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -192,31 +245,33 @@ benchmark cherche à mesurer.
 
 ---
 
-## 6. Ce que le protocole change dans la mesure
+## 8. Ce que le protocole change dans la mesure
 
-| Phénomène | Linéaire | Hybride | DES |
-| :--- | :--- | :--- | :--- |
-| Ordre des prises de parole | Fixe | Fixe + fenêtres | Émergent (file horodatée) |
-| Réaction dans le même tour | Seulement vers l'avant | Vers l'avant + réactions ciblées | Réactivations par messages |
-| Coût de coordination | Minimal | Modéré | Élevé (plus d'appels, plus de tokens) |
-| Délai de livraison d'un message | Immédiat pour les phases suivantes | Immédiat pour les fenêtres suivantes | Simulé (+5 / +10 min) |
-| Risque de boucle | Faible | Contrôlé par budget | Plus élevé, encadré par budget et suspension |
-| Facilité d'attribution causale | Élevée | Moyenne | Plus faible (ordre émergent) |
+| Phénomène | Linéaire | Hybride | Veto (2PC) | DES / DES+RAG |
+| :--- | :--- | :--- | :--- | :--- |
+| Ordre des prises de parole | Fixe | Fixe + fenêtres | Fixe + contrôle préalable | Émergent (file horodatée) |
+| Réaction dans le même tour | Seulement vers l'avant | Vers l'avant + réactions ciblées | Veto immédiat avant exécution | Réactivations par messages |
+| Coût de coordination | Minimal | Modéré | Modéré (+1 appel par action engageante) | Élevé (plus d'appels, plus de tokens) |
+| Délai de livraison d'un message | Immédiat pour les phases suivantes | Immédiat pour les fenêtres suivantes | Immédiat pour les phases suivantes | Simulé (+5 / +10 min) |
+| Risque de boucle | Faible | Contrôlé par budget | Faible | Plus élevé, encadré par budget et suspension |
+| Facilité d'attribution causale | Élevée | Moyenne | Élevée (`veto_check` explicite) | Plus faible (ordre émergent) |
 
-C'est cette différence entre **ordre imposé** et **ordre émergent** que le benchmark multi-graines
-cherche à caractériser, sans prétendre qu'un mode est universellement supérieur.
+C'est cette différence entre **ordre imposé**, **contrôle préalable** et **ordre émergent** que le
+benchmark multi-graines (avec **replay Oracle déterministe** si activé) cherche à caractériser,
+sans prétendre qu'un mode est universellement supérieur.
 
 ---
 
-## 7. Où trouver ces mécaniques dans le code
+## 9. Où trouver ces mécaniques dans le code
 
 | Sujet | Fichier |
 | :--- | :--- |
-| Constantes, rôles, recettes, calibration | `engine/domain.py` |
-| Boucle des 8 phases, hybride, DES, marathon, benchmark | `engine/simulator.py` |
+| Constantes, rôles, recettes, protocoles (`veto`, `VETO_ACTIONS`) | `engine/domain.py` |
+| Boucle des 8 phases, hybride, veto 2PC, DES, replay Oracle | `engine/simulator.py` |
 | Validation et exécution des actions | `engine/rules.py` |
 | Contextes asymétriques et prompts | `agents/prompts.py` |
-| Contrats JSON et normalisation tolérante | `agents/schemas.py` |
+| Contrats JSON (`VetoDecision`, normalisation tolérante) | `agents/schemas.py` |
+| Graph RAG (graphe, ACL, push adaptatif, pull) | `knowledge/graph.py`, `knowledge/data/fab_graph.json` |
 | Fournisseurs LLM et comptage des tokens | `agents/llm_client.py`, `agents/providers.py` |
 | Clés API hors dépôt | `agents/secrets_store.py` |
-| Métriques, autopsie, benchmark, rapport technique | `analytics/` |
+| Taxonomie des rejets, coût `rag_query`, autopsie, stats appariées | `analytics/` |
