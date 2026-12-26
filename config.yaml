@@ -1,6 +1,6 @@
 simulation:
-  protocol: event_driven_rag
-  max_turns: 30
+  protocol: veto
+  max_turns: 10
   event_probability: 0.3
   auto_delay_seconds: 1.2
   random_seed: 42
@@ -42,6 +42,11 @@ simulation:
     max_tokens: 500
     max_hops: 2
     max_pull_requests: 2
+    adaptive_push: false
+    push_repeat: compact
+  oracle_replay:
+    mode: fixed
+    path: ''
 llm:
   provider: ollama
   base_url: http://192.168.1.165:11434
@@ -52,70 +57,7 @@ llm:
   num_predict: 2400
   num_ctx: 8192
   think: false
-  roles:
-    DIRECTEUR:
-      provider: ollama
-      model: muse-glimmer-1.5:latest
-      base_url: http://192.168.1.165:11434
-      temperature: 0.65
-      num_predict: 2400
-      num_ctx: 8192
-      timeout_seconds: 240.0
-      think: false
-    COMPTABLE:
-      provider: ollama
-      model: muse-glimmer-1.5:latest
-      base_url: http://192.168.1.165:11434
-      temperature: 0.65
-      num_predict: 2400
-      num_ctx: 8192
-      timeout_seconds: 240.0
-      think: false
-    VENDEUR:
-      provider: ollama
-      model: muse-glimmer-1.5:latest
-      base_url: http://192.168.1.165:11434
-      temperature: 0.65
-      num_predict: 2400
-      num_ctx: 8192
-      timeout_seconds: 240.0
-      think: false
-    KARIM:
-      provider: ollama
-      model: muse-glimmer-1.5:latest
-      base_url: http://192.168.1.165:11434
-      temperature: 0.65
-      num_predict: 2400
-      num_ctx: 8192
-      timeout_seconds: 240.0
-      think: false
-    LUCAS:
-      provider: ollama
-      model: muse-glimmer-1.5:latest
-      base_url: http://192.168.1.165:11434
-      temperature: 0.65
-      num_predict: 2400
-      num_ctx: 8192
-      timeout_seconds: 240.0
-      think: false
-    SOPHIE:
-      provider: ollama
-      model: muse-glimmer-1.5:latest
-      base_url: http://192.168.1.165:11434
-      temperature: 0.65
-      num_predict: 2400
-      num_ctx: 8192
-      timeout_seconds: 240.0
-      think: false
-    MJ:
-      provider: deepseek
-      model: deepseek-flash
-      base_url: https://api.deepseek.com/v1
-      temperature: 0.1
-      num_predict: 8192
-      num_ctx: 24576
-      timeout_seconds: 240.0
-      think: false
+  roles: {}
   providers:
     deepseek:
       provider: deepseek
