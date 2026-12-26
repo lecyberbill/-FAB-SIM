@@ -2950,11 +2950,23 @@
     }
   }
 
+  const BENCHMARK_PRESETS = {
+    classic: ['linear', 'hybrid', 'event_driven'],
+    transpiration: ['linear', 'hybrid', 'veto', 'event_driven', 'event_driven_rag', 'event_driven_rag_pull'],
+    rag_ablation: ['event_driven', 'event_driven_rag', 'event_driven_rag_pull'],
+    veto_compare: ['linear', 'veto'],
+  };
+
+  function benchmarkSelectedProtocols() {
+    const key = $('#benchmarkPreset')?.value || 'classic';
+    return BENCHMARK_PRESETS[key] || BENCHMARK_PRESETS.classic;
+  }
+
   function benchmarkEstimateText() {
     const turns = Math.max(1, Math.min(50, Math.round(Number($('#benchmarkTurns')?.value) || 30)));
     const rawSeeds = String($('#benchmarkSeeds')?.value || '');
     const seeds = Array.from(new Set(rawSeeds.split(/[,;\s]+/).map((x) => x.trim()).filter((x) => /^-?\d+$/.test(x)).map(Number)));
-    const modeCount = 3;
+    const modeCount = benchmarkSelectedProtocols().length;
     const runs = seeds.length * modeCount;
     return `${modeCount} modes × ${seeds.length || '?'} graine(s) = ${runs || '?'} run(s) · ${runs ? turns * runs : '?'} tours au total · ~${runs ? Math.max(1, Math.round((turns * runs * 1.2) / 60)) : '?'} h estimées`;
   }
@@ -2976,8 +2988,16 @@
     state.pendingProtocol = 'benchmark';
     openModal(`<div class="modal-text">Le <strong>benchmark</strong> répète les 3 protocoles sur plusieurs graines aléatoires. Chaque run est isolé : base SQLite dédiée, rapport d'autopsie dédié, résumé JSON dédié. <strong>Aucun rapport existant n'est écrasé</strong> : tout est écrit dans un dossier horodaté <code>benchmarks/bench_.../</code>.</div>
       <div class="form-grid" style="margin-top:12px">
-        <div class="form-field"><label for="benchmarkTurns">Tours par run</label><input id="benchmarkTurns" type="number" min="1" max="50" step="1" value="${esc(defaultTurns)}"><span class="form-hint">30 tours recommandés pour la nuit ; 15–20 pour un benchmark plus rapide.</span></div>
-        <div class="form-field"><label for="benchmarkSeeds">Graines aléatoires</label><input id="benchmarkSeeds" type="text" value="${esc(defaultSeeds)}" placeholder="42, 43, 44"><span class="form-hint">Séparées par des virgules. 3 graines = 9 runs (3 modes × 3).</span></div>
+        <div class="form-field full"><label for="benchmarkPreset">Preset de protocoles</label>
+          <select id="benchmarkPreset">
+            <option value="classic">Classique (3 modes : Linéaire, Hybride, Événementiel)</option>
+            <option value="transpiration">Transpiration mode (6 modes : + Veto, RAG push, RAG pull)</option>
+            <option value="rag_ablation">Ablation RAG (3 modes : Événementiel, Push, Pull)</option>
+            <option value="veto_compare">Comparaison Veto (2 modes : Linéaire, Veto 2PC)</option>
+          </select>
+        </div>
+        <div class="form-field"><label for="benchmarkTurns">Tours par run</label><input id="benchmarkTurns" type="number" min="1" max="50" step="1" value="${esc(defaultTurns)}"><span class="form-hint">30 tours recommandés pour la nuit ; 10–15 pour un run rapide.</span></div>
+        <div class="form-field"><label for="benchmarkSeeds">Graines aléatoires</label><input id="benchmarkSeeds" type="text" value="${esc(defaultSeeds)}" placeholder="42, 43, 44"><span class="form-hint">Séparées par des virgules. Ex : 1 graine en Transpiration = 6 runs.</span></div>
         <div class="form-field full"><label class="check-row" for="benchmarkBalanced"><input type="checkbox" id="benchmarkBalanced" ${balancedDefault ? 'checked' : ''}><span class="check-text"><strong>Ordre équilibré (rotation des modes selon la graine)</strong><br>Limite l'effet d'ordre et de cache du modèle entre les modes.</span></label></div>
         <div class="form-field full"><label class="check-row" for="benchmarkMj"><input type="checkbox" id="benchmarkMj" ${mjDefault ? 'checked' : ''}><span class="check-text"><strong>Oracle régisseur en mode événementiel</strong><br>Autorise l'Oracle à suggérer l'ordre d'activation et à intervenir en cours de boucle.</span></label></div>
       </div>
@@ -2992,6 +3012,8 @@
       const input = document.getElementById(id);
       if (input) input.addEventListener('input', refresh);
     });
+    const presetSel = $('#benchmarkPreset');
+    if (presetSel) presetSel.addEventListener('change', refresh);
     const bal = $('#benchmarkBalanced');
     if (bal) bal.addEventListener('change', refresh);
   }
@@ -3065,6 +3087,7 @@
         showToast('Maximum 20 graines par benchmark.', 'error');
         return;
       }
+      const protocols = benchmarkSelectedProtocols();
       const balanced = Boolean($('#benchmarkBalanced')?.checked);
       const mj = Boolean($('#benchmarkMj')?.checked);
       const delay = Number($('#delaySelect')?.value);
@@ -3074,6 +3097,7 @@
         await apiPost('/api/benchmark/start', {
           turns_per_run: turns,
           seeds,
+          protocols,
           balanced_order: balanced,
           mj_intervient: mj,
           delay_seconds: Number.isFinite(delay) ? delay : 1.2
@@ -3082,7 +3106,7 @@
         state.historyLoaded = false;
         state.benchmarkAnalysis = null;
         closeModal();
-        showToast(`Benchmark lancé : ${seeds.length} graine(s) × 3 modes = ${seeds.length * 3} runs de ${turns} tours.`, 'success');
+        showToast(`Benchmark lancé : ${seeds.length} graine(s) × ${protocols.length} modes = ${seeds.length * protocols.length} runs de ${turns} tours.`, 'success');
         scheduleRefresh(80);
       } catch (_) {
         if (btn) btn.disabled = false;
