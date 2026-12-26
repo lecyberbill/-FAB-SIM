@@ -2483,11 +2483,15 @@
         ];
         groupPanel.innerHTML = `<div class="role-wiring">` + groups.map((group) => {
           const st = groupState[group.id] || { profileId: '', model: '' };
+          const isOracle = group.id === 'ORACLE';
+          const isFixed = isOracle && (simSettings.oracle_replay?.mode === 'fixed' || st.profileId === '__FIXED__');
+          const opts = profileSelectOptions(isFixed ? '' : st.profileId) +
+            (isOracle ? `<option value="__FIXED__" ${isFixed ? 'selected' : ''}>Oracle déterministe (0 LLM)</option>` : '');
           return `<div class="role-card compact" data-group="${group.id}">
             <div class="role-card-head"><div class="role-card-title">${esc(group.title)} <small>${esc(group.subtitle)}</small></div></div>
             <div class="role-grid">
-              <label>Fournisseur<select class="group-profile">${profileSelectOptions(st.profileId)}</select></label>
-              <label>Modèle<input class="group-model" type="text" value="${esc(st.model)}" placeholder="modèle"></label>
+              <label>Fournisseur<select class="group-profile">${opts}</select></label>
+              <label>Modèle<input class="group-model" type="text" value="${esc(isFixed ? 'deterministe' : st.model)}" placeholder="modèle" ${isFixed ? 'disabled' : ''}></label>
             </div>
           </div>`;
         }).join('') + `</div>`;
@@ -2497,9 +2501,19 @@
           const modelEl = card.querySelector('.group-model');
           sel?.addEventListener('change', () => {
             groupState[groupId].profileId = sel.value;
+            const replaySel = $('#setOracleReplayMode');
+            if (groupId === 'ORACLE' && sel.value === '__FIXED__') {
+              groupState[groupId].model = 'deterministe';
+              if (modelEl) { modelEl.value = 'deterministe'; modelEl.disabled = true; }
+              if (replaySel) replaySel.value = 'fixed';
+              return;
+            }
+            if (groupId === 'ORACLE' && replaySel && replaySel.value === 'fixed') {
+              replaySel.value = 'off';
+            }
             const p = profileById(sel.value);
             groupState[groupId].model = p?.model || '';
-            if (modelEl) modelEl.value = groupState[groupId].model;
+            if (modelEl) { modelEl.disabled = false; modelEl.value = groupState[groupId].model; }
           });
           modelEl?.addEventListener('input', () => { groupState[groupId].model = modelEl.value; });
         });
@@ -2805,13 +2819,14 @@
         roleOrder.forEach((role) => { rolesPayload[role] = null; });
       } else if (assignmentMode === 'groups') {
         const employeesAssignment = assignmentFrom(groupState.EMPLOYES);
-        const oracleAssignment = assignmentFrom(groupState.ORACLE);
-        if (!employeesAssignment || !oracleAssignment) {
+        const oracleFixed = groupState.ORACLE?.profileId === '__FIXED__' || $('#setOracleReplayMode')?.value === 'fixed';
+        const oracleAssignment = oracleFixed ? null : assignmentFrom(groupState.ORACLE);
+        if (!employeesAssignment || (!oracleFixed && !oracleAssignment)) {
           showToast('Sélectionnez un fournisseur pour les employés et l’Oracle.', 'error');
           return null;
         }
         employeeRoles.forEach((role) => { rolesPayload[role] = { ...employeesAssignment }; });
-        oracleRoles.forEach((role) => { rolesPayload[role] = { ...oracleAssignment }; });
+        oracleRoles.forEach((role) => { rolesPayload[role] = oracleAssignment ? { ...oracleAssignment } : null; });
         globalAssignment = employeesAssignment;
       } else {
         roleOrder.forEach((role) => { rolesPayload[role] = assignmentForRole(role); });
