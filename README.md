@@ -96,6 +96,8 @@ flowchart LR
 > Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
+> **[docs/run-20261226-stress-test-paternalisme.md](docs/run-20261226-stress-test-paternalisme.md)** — run `stress_test` mémorable (3/3 machines HS, `−7 945 €`, fuite d'info et paternalisme de l'Oracle régisseur).
+>
 > **[docs/conclusions-20261226.md](docs/conclusions-20261226.md)** — conclusions consolidées des runs pilotes du 26/12/2026 et motivation du mode `stress_test`.
 >
 > **[docs/run-20261226-ablation-rag-s42-s43.md](docs/run-20261226-ablation-rag-s42-s43.md)** — analyse appariée de l'ablation Graph RAG (`seed 42` & `seed 43`, 15 tours, Oraclator).
