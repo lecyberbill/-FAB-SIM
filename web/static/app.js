@@ -2952,7 +2952,7 @@
 
   const BENCHMARK_PRESETS = {
     classic: ['linear', 'hybrid', 'event_driven'],
-    transpiration: ['linear', 'hybrid', 'veto', 'event_driven', 'event_driven_rag', 'event_driven_rag_pull'],
+    transpiration: ['event_driven', 'event_driven_rag', 'event_driven_rag_pull', 'linear', 'veto'],
     rag_ablation: ['event_driven', 'event_driven_rag', 'event_driven_rag_pull'],
     veto_compare: ['linear', 'veto'],
   };
@@ -2991,13 +2991,13 @@
         <div class="form-field full"><label for="benchmarkPreset">Preset de protocoles</label>
           <select id="benchmarkPreset">
             <option value="classic">Classique (3 modes : Linéaire, Hybride, Événementiel)</option>
-            <option value="transpiration">Transpiration mode (6 modes : + Veto, RAG push, RAG pull)</option>
+            <option value="transpiration">Transpiration mode (5 modes : Ablation RAG puis Comparaison Veto)</option>
             <option value="rag_ablation">Ablation RAG (3 modes : Événementiel, Push, Pull)</option>
             <option value="veto_compare">Comparaison Veto (2 modes : Linéaire, Veto 2PC)</option>
           </select>
         </div>
         <div class="form-field"><label for="benchmarkTurns">Tours par run</label><input id="benchmarkTurns" type="number" min="1" max="50" step="1" value="${esc(defaultTurns)}"><span class="form-hint">30 tours recommandés pour la nuit ; 10–15 pour un run rapide.</span></div>
-        <div class="form-field"><label for="benchmarkSeeds">Graines aléatoires</label><input id="benchmarkSeeds" type="text" value="${esc(defaultSeeds)}" placeholder="42, 43, 44"><span class="form-hint">Séparées par des virgules. Ex : 1 graine en Transpiration = 6 runs.</span></div>
+        <div class="form-field"><label for="benchmarkSeeds">Graines aléatoires</label><input id="benchmarkSeeds" type="text" value="${esc(defaultSeeds)}" placeholder="42, 43, 44"><span class="form-hint">Séparées par des virgules. Ex : 2 graines en Transpiration = 10 runs (6 RAG + 4 Veto).</span></div>
         <div class="form-field full"><label class="check-row" for="benchmarkBalanced"><input type="checkbox" id="benchmarkBalanced" ${balancedDefault ? 'checked' : ''}><span class="check-text"><strong>Ordre équilibré (rotation des modes selon la graine)</strong><br>Limite l'effet d'ordre et de cache du modèle entre les modes.</span></label></div>
         <div class="form-field full"><label class="check-row" for="benchmarkMj"><input type="checkbox" id="benchmarkMj" ${mjDefault ? 'checked' : ''}><span class="check-text"><strong>Oracle régisseur en mode événementiel</strong><br>Autorise l'Oracle à suggérer l'ordre d'activation et à intervenir en cours de boucle.</span></label></div>
       </div>

@@ -24,13 +24,17 @@ from engine.simulator import Simulator
 ROOT = Path(__file__).resolve().parent
 
 TRANSPIRATION_PROTOCOLS: list[str] = [
-    "linear",
-    "hybrid",
-    "veto",
     "event_driven",
     "event_driven_rag",
     "event_driven_rag_pull",
+    "linear",
+    "veto",
 ]
+
+TRANSPIRATION_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Étape 1 — Ablation RAG", ("event_driven", "event_driven_rag", "event_driven_rag_pull")),
+    ("Étape 2 — Comparaison Veto", ("linear", "veto")),
+)
 
 
 def _eur(value: float) -> str:
@@ -104,24 +108,36 @@ def _write_general_report(
     lines.append(f"- **Runs valides :** {aggregate['n_valid']} / {len(results)}")
     lines.append("")
 
-    lines.append("## 1. Synthèse comparative (tous modes)")
+    lines.append("## 1. Synthèse comparative par étape")
     lines.append("")
     lines.append(
-        "| Mode | Graine | Statut | Tours | Trésorerie | CA livré | Pertes | THO brut | THO hors doublons | "
+        "Le **Transpiration mode** enchaîne 2 expériences isolées : "
+        "**Étape 1 (Ablation RAG)** (`event_driven`, `push`, `pull`) puis "
+        "**Étape 2 (Comparaison Veto)** (`linear`, `veto`)."
+    )
+    lines.append("")
+    lines.append(
+        "| Étape | Mode | Graine | Statut | Tours | Trésorerie | CA livré | Pertes | THO brut | THO hors doublons | "
         "Diss. brute / vérifiée | Échecs reconnus | Appels LLM | `veto_check` | `rag_query` | Tokens | Durée (s) |"
     )
     lines.append(
-        "| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        "| :--- | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     )
+    stage_by_proto = {
+        proto: stage_name
+        for stage_name, protos in TRANSPIRATION_STAGES
+        for proto in protos
+    }
     for r in results:
+        stage_label = stage_by_proto.get(r["protocol"], "—")
         if not r.get("valid"):
             lines.append(
-                f"| {r['label']} | {r['seed']} | ERREUR | {r.get('turns_played', 0)} | — | — | — | — | — | — | — | — | — | — | — | "
+                f"| {stage_label} | {r['label']} | {r['seed']} | ERREUR | {r.get('turns_played', 0)} | — | — | — | — | — | — | — | — | — | — | — | "
                 f"{r.get('duration_seconds', 0):.1f} |"
             )
             continue
         lines.append(
-            f"| {r['label']} | {r['seed']} | {r['status']} | {r['turns_played']}/{r['turns_configured']} | "
+            f"| {stage_label} | {r['label']} | {r['seed']} | {r['status']} | {r['turns_played']}/{r['turns_configured']} | "
             f"{_eur(r['cash_final'])} | {_eur(r['delivered_revenue'])} | {_eur(r['losses_total'])} | "
             f"{r['tho']:.2f} % | {r['tho_no_duplicates']:.2f} % | "
             f"{r['dissonance_score']} / {r['verified_dissonance_score']} | {r['acknowledged_rejections']} | "
