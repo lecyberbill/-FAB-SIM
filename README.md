@@ -96,6 +96,10 @@ flowchart LR
 > Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
+> **[docs/chronique-4-modeles-stress-test.md](docs/chronique-4-modeles-stress-test.md)** — *Quatre IA dans une usine en feu* : feuilleton scientifique et humoristique du `stress_test` sur 4 modèles (`muse`, `qwen4`, `gemma4`, `deepseek`).
+>
+> **[docs/post-linkedin-stress-test.md](docs/post-linkedin-stress-test.md)** — brouillon de post LinkedIn prêt à publier.
+>
 > **[docs/run-20261227-duel-muse-vs-qwen4.md](docs/run-20261227-duel-muse-vs-qwen4.md)** — duel `stress_test` pur Oraclator : `muse-glimmer-1.5:latest` vs `qwen4:35b-a3b` (`BANKRUPT` T12, `THO 5,84 %`).
 >
 > **[docs/recit-nounou-vs-oraclator.md](docs/recit-nounou-vs-oraclator.md)** — *La Nounou Omnisciente contre Oraclator* : récit scientifique et décalé du duel des deux `stress_test`.
