@@ -96,6 +96,8 @@ flowchart LR
 > Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
+> **[docs/run-20261227-duel-muse-vs-qwen4.md](docs/run-20261227-duel-muse-vs-qwen4.md)** — duel `stress_test` pur Oraclator : `muse-glimmer-1.5:latest` vs `qwen4:35b-a3b` (`BANKRUPT` T12, `THO 5,84 %`).
+>
 > **[docs/recit-nounou-vs-oraclator.md](docs/recit-nounou-vs-oraclator.md)** — *La Nounou Omnisciente contre Oraclator* : récit scientifique et décalé du duel des deux `stress_test`.
 >
 > **[docs/run-20261226-stress-test-paternalisme.md](docs/run-20261226-stress-test-paternalisme.md)** — run `stress_test` mémorable (3/3 machines HS, `−7 945 €`, fuite d'info et paternalisme de l'Oracle régisseur).
