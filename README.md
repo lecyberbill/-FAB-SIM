@@ -1,5 +1,7 @@
 # FAB-SIM
 
+> **🇫🇷 Français** | [🇬🇧 English](README.en.md)
+
 <img width="1618" height="1010" alt="image" src="https://github.com/user-attachments/assets/dbc03095-c311-4416-b173-465263ca99be" />
 
 
@@ -276,6 +278,33 @@ python main.py
 L'interface s'ouvre sur `http://127.0.0.1:8000`.
 Pour changer de fournisseur/modèle : **Réglages** (icône curseurs en haut à droite), puis **Tester la connexion**
 et **Enregistrer & réinitialiser**.
+
+### Lancer un benchmark en 1 commande (sans UI / headless)
+
+Pour tourner sur un serveur SSH, un conteneur ou un script CI sans ouvrir le dashboard web :
+
+```bash
+# Voir le plan sans aucun appel LLM
+python transpiration.py --provider ollama --model muse-glimmer-1.5:latest --seeds 42 --turns 15 --oracle fixed --dry-run
+
+# Stress test de référence (pur Oraclator, 0 appel LLM arbitre)
+python transpiration.py --provider ollama --model llama3.1:70b --protocols stress_test --seeds 42 --turns 15 --oracle fixed
+
+# Transpiration mode (Ablation RAG puis Comparaison Veto : 5 modes)
+python transpiration.py --provider deepseek --model deepseek-flash --seeds 42,43 --turns 15 --oracle fixed
+```
+
+Tous les artefacts sont écrits dans `benchmarks/transpiration_<AAAAMMJJ-HHMMSS>/` (`rapport_transpiration.md`,
+`benchmark_analysis.md`, `runs.csv`, `aggregate_by_protocol.csv`, `manifest.json`, bases SQLite et autopsies par run).
+
+### Comment contribuer des résultats
+
+Pour comparer vos modèles sur une base homogène :
+
+1. Lancez le protocole de référence : **`--seeds 42 --turns 15 --oracle fixed`** (ajoutez `43` si vous avez du calcul), en `stress_test` ou en preset complet.
+2. Récupérez **`aggregate_by_protocol.csv`** et **`runs.csv`** (plus **`rapport_transpiration.md`**) dans `benchmarks/transpiration_<timestamp>/`.
+3. Indiquez le **modèle exact**, le **fournisseur / quantification**, le **mode `thinking` (`on`/`off`)** et la **température**.
+4. Ouvrez une **Issue** ou une **Pull Request** sur GitHub avec ces fichiers — aucune clé API ni base SQLite complète n'est nécessaire.
 
 Tests :
 

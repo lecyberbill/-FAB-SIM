@@ -209,9 +209,24 @@ def run_transpiration(
     push_repeat: str,
     balanced: bool,
     dry_run: bool,
+    provider: str = "",
+    model: str = "",
+    base_url: str = "",
+    think: bool | None = None,
     llm_client: Any = None,
 ) -> Path | None:
     base_cfg = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    if provider or model or base_url or think is not None:
+        llm_override = base_cfg.setdefault("llm", {})
+        llm_override["roles"] = {}
+        if provider:
+            llm_override["provider"] = provider.strip().lower()
+        if model:
+            llm_override["model"] = model.strip()
+        if base_url:
+            llm_override["base_url"] = base_url.strip().rstrip("/")
+        if think is not None:
+            llm_override["think"] = bool(think)
     plan = _build_plan(seeds, protocols, balanced=balanced)
     bench_id = f"transpiration_{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     out_dir = ROOT / "benchmarks" / bench_id
@@ -387,6 +402,10 @@ def main() -> None:
     parser.add_argument("--push-repeat", choices=("full", "compact", "omit"), default="compact", help="Déduplication RAG push")
     parser.add_argument("--no-adaptive-push", action="store_true", help="Désactiver adaptive_push")
     parser.add_argument("--no-balance", action="store_true", help="Désactiver la rotation d'ordre entre graines")
+    parser.add_argument("--provider", default="", help="Surcharge fournisseur LLM (ollama, deepseek, openai, anthropic, google, custom)")
+    parser.add_argument("--model", default="", help="Surcharge nom du modèle LLM (ex: llama3.1:70b, deepseek-flash)")
+    parser.add_argument("--base-url", default="", help="Surcharge URL du fournisseur LLM")
+    parser.add_argument("--think", action="store_true", help="Activer explicitement le mode réflexion/thinking")
     parser.add_argument("--dry-run", action="store_true", help="Afficher le plan sans lancer les appels LLM")
     args = parser.parse_args()
 
@@ -401,6 +420,10 @@ def main() -> None:
         push_repeat=args.push_repeat,
         balanced=not args.no_balance,
         dry_run=args.dry_run,
+        provider=args.provider,
+        model=args.model,
+        base_url=args.base_url,
+        think=True if args.think else None,
     )
 
 
