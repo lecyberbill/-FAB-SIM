@@ -33,7 +33,8 @@ Puis nous avons lâché **quatre équipes** dans l'usine.
 | **`muse-glimmer-1.5:latest`** *(local)* | **COMPLETED** | 15/15 | −5 983,68 € | **28 130,00 €** | 16/39 | 6 443,50 € | `3/3 OK` (`45/100/95 %`) | **`1,28 %`** / `1,28 %` | **`2 / 0`** | **`0`** | 523 207 |
 | **`qwen4:35b-a3b`** *(local MoE)* | **BANKRUPT** | 12/15 | **−5 700,00 €** | 25 160,00 € | **17/28** | **2 080,00 €** | `3/3 OK` (**`90/95/95 %`**) | `5,84 %` / `4,55 %` | `8 / 3` | **`0`** | 542 043 |
 | **`gemma4:31b`** *(local)* | **BANKRUPT** | 14/15 | −11 686,50 € | 26 945,00 € | 14/32 | 12 864,00 € | `3/3 OK` (`50/100/95 %`) | `13,14 %` / `13,14 %` | **`17 / 12`** | **`0`** | **480 176** |
-| **`deepseek-flash`** *(API)* | **COMPLETED** | 15/15 | −10 755,00 € | 9 095,00 € | 6/35 | 3 241,00 € | `1/3 OK` (`95/0/0 %`) | **`17,65 %`** / `17,65 %` | `11 / 1` | **`23`** | 748 547 |
+| **`deepseek-flash`** *(API, thinking ON bridé `2400`)* | **COMPLETED** | 15/15 | −10 755,00 € | 9 095,00 € | 6/35 | 3 241,00 € | `1/3 OK` (`95/0/0 %`) | **`17,65 %`** / `17,65 %` | `11 / 1` | **`23`** | 748 547 |
+| **`deepseek-flash`** *(API, `thinking` OFF)* | **BANKRUPT** | 13/15 | −6 025,00 € | 12 075,00 € | 8/30 | **180,00 €** | `2/3 OK` (`95/100/0 %`) | **`0,00 %`** / `0,00 %` | **`0 / 0`** | **`0`** | **456 319** |
 
 *(hd = THO hors doublons. Sur `deepseek-flash`, **23 des 27 rejets** sont des `SORTIE_INVALIDE` dues au
 budget `num_predict=2400` — détail vital en Saison 4 !)*
@@ -140,6 +141,31 @@ Résultat sur `deepseek-flash` :
 gestion — elle prouve **en grandeur nature** ce qui arrive en production quand on bride le budget
 de tokens d'un modèle *reasoning* : **le décideur fait un burn-out silencieux et l'entreprise
 s'effondre par absence de décisions.**
+
+---
+
+## Saison 4 bis — `deepseek-flash` (La Revanche, `thinking: disabled`) : *La Faillite la Plus Propre de l'Histoire*
+
+Nous avons appliqué le patch de 2 lignes (`1237be4`) pour réellement envoyer
+`"thinking": {"type": "disabled"}` à l'API DeepSeek — et relancé **exactement** le même
+`stress_test` (`seed 42`, pur Oraclator, `num_predict=2400`).
+
+**Transformation instantanée :**
+- **Durée :** `20m47s` → **`8m28s`** (**×2,5 plus rapide**) ;
+- **Tokens :** `748 547` → **`456 319`** (**−39 %**, le run le plus sobre des 4 modèles !) ;
+- **Erreurs techniques :** `23` → **`0`** ;
+- **THO :** `17,65 %` → **`0,00 %`** (**`116 / 116` actions validées, `0` rejet !**) ;
+- **Dissonance :** `11 / 1` → **`0 / 0`** ;
+- **Pénalités :** **`0,00 €`** de retard, **`0,00 €`** d'annulation, `1` seul rebut (`180,00 €`).
+
+**…Et pourtant, il fait `BANKRUPT` au Tour 13 (`−6 025,00 €`).**
+
+Pourquoi ? Parce qu'avec seulement **`8 / 30` commandes livrées (`12 075,00 €` de CA)** et
+`CNC-3` laissée `BROKEN 0 %`, les charges fixes et les salaires ont fini par manger la caisse.
+
+**C'est la plus belle leçon de tout le benchmark :**
+> **Zéro hallucination, zéro erreur de règle, zéro dissonance et zéro pénalité ne garantissent pas
+> la survie d'une entreprise.** On peut déposer le bilan avec un dossier parfaitement conforme.
 
 ---
 
