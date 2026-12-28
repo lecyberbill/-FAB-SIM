@@ -412,6 +412,8 @@ class OpenAICompatibleClient(BaseLLMClient):
         }
         if use_response_format:
             payload["response_format"] = {"type": "json_object"}
+        if self.provider == "deepseek" and not self.think:
+            payload["thinking"] = {"type": "disabled"}
         return client.post(f"{base_url}/chat/completions", headers=self._headers(), json=payload)
 
     def _looks_like_missing_endpoint(self, text: str) -> bool:
