@@ -96,6 +96,8 @@ flowchart LR
 > Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
+> **[docs/synthese-globale-20261228.md](docs/synthese-globale-20261228.md)** — synthèse comparative globale (toutes campagnes), transaction atomique discours/action (*outbox pattern*) et limites méthodologiques.
+>
 > **[docs/chronique-4-modeles-stress-test.md](docs/chronique-4-modeles-stress-test.md)** — *Quatre IA dans une usine en feu* : feuilleton scientifique et humoristique du `stress_test` sur 4 modèles (`muse`, `qwen4`, `gemma4`, `deepseek`).
 >
 > **[docs/post-linkedin-stress-test.md](docs/post-linkedin-stress-test.md)** — brouillon de post LinkedIn prêt à publier.
