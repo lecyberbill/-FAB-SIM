@@ -98,6 +98,8 @@ flowchart LR
 > Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
+> **[docs/storyboard-reportage-fab-sim.md](docs/storyboard-reportage-fab-sim.md)** — script & storyboard scène par scène du reportage vidéo (00:00 → 02:30).
+>
 > **[docs/synthese-globale-20261228.md](docs/synthese-globale-20261228.md)** — synthèse comparative globale (toutes campagnes), transaction atomique discours/action (*outbox pattern*) et limites méthodologiques.
 >
 > **[docs/chronique-4-modeles-stress-test.md](docs/chronique-4-modeles-stress-test.md)** — *Quatre IA dans une usine en feu* : feuilleton scientifique et humoristique du `stress_test` sur 4 modèles (`muse`, `qwen4`, `gemma4`, `deepseek`).
