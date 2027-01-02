@@ -376,8 +376,9 @@ def _model_matches(models: list[str], model: str, provider: str = "") -> bool:
 class OpenAICompatibleClient(BaseLLMClient):
     provider = "openai"
 
-    def __init__(self, *args: Any, provider: str = "openai", **kwargs: Any) -> None:
+    def __init__(self, *args: Any, provider: str = "openai", reasoning_effort: str = "", **kwargs: Any) -> None:
         self.provider = provider
+        self.reasoning_effort = str(reasoning_effort or "").strip().lower()
         super().__init__(*args, **kwargs)
 
     def _base_candidates(self) -> list[str]:
@@ -414,6 +415,8 @@ class OpenAICompatibleClient(BaseLLMClient):
             payload["response_format"] = {"type": "json_object"}
         if self.provider == "deepseek" and not self.think:
             payload["thinking"] = {"type": "disabled"}
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
         return client.post(f"{base_url}/chat/completions", headers=self._headers(), json=payload)
 
     def _looks_like_missing_endpoint(self, text: str) -> bool:
@@ -858,7 +861,8 @@ def build_llm_client(llm_cfg: dict[str, Any] | None, api_key: str | None = None)
         return AnthropicClient(**common)
     if style == "gemini":
         return GeminiClient(**common)
-    return OpenAICompatibleClient(provider=provider, **common)
+    reasoning_effort = str(cfg.get("reasoning_effort") or "").strip().lower()
+    return OpenAICompatibleClient(provider=provider, reasoning_effort=reasoning_effort, **common)
 
 
 # Alias de compatibilité pour les imports existants.
