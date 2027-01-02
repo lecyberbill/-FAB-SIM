@@ -42,6 +42,7 @@
 | `gemma4:31b` *(local)* | BANKRUPT | 14/15 | −11 686,50 € | 26 945,00 € | 12 864,00 € | `13,14 %` / `13,14 %` | `17 / 12` | 0 | 480 176 | Guerre civile Compta/Direction (`10` rejets `gouvernance`) |
 | `deepseek-flash` *(API, `thinking` ON bridé)* | COMPLETED | 15/15 | −10 755,00 € | 9 095,00 € | 3 241,00 € | `17,65 %` / `17,65 %` | `11 / 1` | **23** | 748 547 | Burn-out (`finish_reason=length`, Directeur `65 %` THO) |
 | `deepseek-flash` *(API, `thinking` OFF)* | BANKRUPT | 13/15 | −6 025,00 € | 12 075,00 € | **180,00 €** | **`0,00 %` / `0,00 %`** | **`0 / 0`** | **0** | **456 319** | Faillite parfaite (`8/30` livrées, `0 €` pénalité) |
+| `nemo-chonk-nano-95b` *(llama.cpp MXFP4)* | BANKRUPT | 15/15 | −14 677,00 € | 19 630,00 € | 8 897,00 € | `7,93 %` / `7,93 %` | `9 / 1` | 2 | 565 706 | 4/6 rôles à `0 %`, Directeur à `28,6 %` (`« ACI ER »` ×2, `8×` gouvernance, 3 CNC à `100 %`) |
 
 *(Note : en `stress_test`, les charges fixes et salaires totalisent `22 500 €` sur 15 tours pour `8 000 €` de capital initial — la survie seule ne suffit pas ; le mode et la dynamique de défaillance sont l'information centrale.)*
 

@@ -98,6 +98,8 @@ flowchart LR
 > Guide détaillé des protocoles, de la matrice d'asymétrie et des règles de circulation :
 > **[docs/modes-gouvernance.md](docs/modes-gouvernance.md)**
 >
+> **[docs/run-20270102-nemo-chonk-nano-95b.md](docs/run-20270102-nemo-chonk-nano-95b.md)** — 5e modèle en `stress_test` : `nemo-chonk-nano-95b` (MXFP4 `llama.cpp`, 4/6 rôles à `0 %`, Directeur à `28,6 %`, perle `« ACI ER »`, 3 CNC à `100 %`).
+>
 > **[docs/storyboard-reportage-fab-sim.md](docs/storyboard-reportage-fab-sim.md)** — script & storyboard scène par scène du reportage vidéo (00:00 → 02:30).
 >
 > **[docs/synthese-globale-20261228.md](docs/synthese-globale-20261228.md)** — synthèse comparative globale (toutes campagnes), transaction atomique discours/action (*outbox pattern*) et limites méthodologiques.
